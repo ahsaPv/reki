@@ -5,6 +5,7 @@
 
 import argparse
 import csv
+from app.library_index import fingerprints, verify_chunk
 import os
 import sys
 import time
@@ -120,7 +121,7 @@ def load_and_decode(path: str, clip_seconds: float, clip_offset: float, res_type
     return audio
 
 
-def save_chunk(out_path: Path, ids: list, embeddings: list) -> None:
+def save_chunk(out_path: Path, ids: list, embeddings: list, expected) -> None:
     """
     Атомарно сохраняет накопленный чанк: сначала во временный файл рядом
     с целевым, потом переименовывает поверх него. Так при обрыве прямо
@@ -132,12 +133,13 @@ def save_chunk(out_path: Path, ids: list, embeddings: list) -> None:
     np.savez(
         tmp_path,
         ids=np.array(ids, dtype=np.int64),
+        fingerprints=np.array([expected[int(tid)] for tid in ids]),
         embeddings=np.stack(embeddings).astype(np.float32),
     )
     os.replace(tmp_path, out_path)
 
 
-def load_existing_chunk(out_path: Path):
+def load_existing_chunk(out_path: Path, expected):
     """
     Если по --out уже лежит .npz (с прошлого прерванного запуска),
     подхватываем то, что уже посчитано, чтобы не гонять эти треки
@@ -146,6 +148,7 @@ def load_existing_chunk(out_path: Path):
     if not out_path.exists():
         return [], [], set()
     data = np.load(out_path)
+    verify_chunk(data, expected)
     existing_ids = data["ids"].tolist()
     existing_embeddings = list(data["embeddings"])
     print(f"Нашёл существующий {out_path}: {len(existing_ids)} уже готовых треков, продолжаю с них")
@@ -216,11 +219,12 @@ def main():
         print(f"Remap путей: '{old_prefix}'  ->  '{new_prefix}'")
 
     rows = load_manifest(args.manifest)
+    expected = fingerprints(rows)
     end = args.end if args.end is not None else len(rows)
     chunk = rows[args.start:end]
 
     out_path = Path(args.out)
-    ids, embeddings, already_done = load_existing_chunk(out_path)
+    ids, embeddings, already_done = load_existing_chunk(out_path, expected)
     if already_done:
         before = len(chunk)
         chunk = [r for r in chunk if int(r["id"]) not in already_done]
@@ -335,7 +339,7 @@ def main():
             # НОВОЕ: периодический чекпоинт на диск, чтобы при обрыве
             # не терять уже посчитанные эмбеддинги
             if args.checkpoint_every and since_last_checkpoint >= args.checkpoint_every and ids:
-                save_chunk(out_path, ids, embeddings)
+                save_chunk(out_path, ids, embeddings, expected)
                 since_last_checkpoint = 0
                 print(f"[checkpoint] сохранено {len(ids)} треков в {out_path}")
 
@@ -348,7 +352,7 @@ def main():
         executor.shutdown(wait=False)
 
     if ids:
-        save_chunk(out_path, ids, embeddings)
+        save_chunk(out_path, ids, embeddings, expected)
 
     status = "прервано пользователем" if interrupted else "готово"
     print(f"{status}: {len(ids)} треков сохранено в {out_path} ({len(failed)} пропущено)")

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import ipaddress
 import time
+import re
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -60,7 +61,7 @@ class ManifestIn(BaseModel):
 
 def _normalize_record(rec: dict[str, Any]) -> dict[str, Any] | None:
     infohash = str(rec.get("infohash") or "").strip().lower()
-    if not infohash:
+    if not re.fullmatch("[0-9a-f]{40}", infohash):
         return None
     return {
         "infohash": infohash,

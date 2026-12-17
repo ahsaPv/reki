@@ -14,6 +14,8 @@ into a proper Subsonic error response (not an HTTP error).
 from __future__ import annotations
 
 import hashlib
+import hmac
+import ipaddress
 import sqlite3
 from threading import Lock
 
@@ -53,6 +55,7 @@ def _validate_version(v: str | None):
 
 
 def _create_user_table():
+    settings.db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(settings.db_path)
     conn.row_factory = sqlite3.Row
     # Single-user now, but schema supports many rows so multi-user can be added
@@ -81,7 +84,14 @@ def _create_user_table():
 _create_user_table()
 
 
-def _authenticate(u: str | None, p: str | None, t: str | None, s: str | None) -> bool:
+def local_client(request):
+    try:
+        return bool(request.client and ipaddress.ip_address(request.client.host).is_loopback)
+    except ValueError:
+        return False
+
+
+def _authenticate(u: str | None, p: str | None, t: str | None, s: str | None, local=False, *, subsonic=True) -> bool:
     if not u:
         return False
     conn = sqlite3.connect(settings.db_path)
@@ -94,17 +104,19 @@ def _authenticate(u: str | None, p: str | None, t: str | None, s: str | None) ->
         return False
     pw: str = row["password"]
 
+    if not pw or (pw == "admin" and not local):
+        return False
     if t is not None and s is not None:
         # token auth: t = md5(password + salt)
         return hmac_check(pw, s, t)
     if p is not None:
-        if p.startswith("enc:"):
+        if subsonic and p.startswith("enc:"):
             try:
                 plain = bytes.fromhex(p[4:]).decode("utf-8")
             except Exception:
                 return False
-            return plain == pw
-        return p == pw
+            return hmac.compare_digest(plain.encode(), pw.encode())
+        return hmac.compare_digest(p.encode(), pw.encode())
     return False
 
 
@@ -132,7 +144,7 @@ async def subsonic_auth(request: Request):
     v = q.get("v")
     c = q.get("c")
     _validate_version(v)
-    if not _authenticate(u, p, t, s):
+    if not _authenticate(u, p, t, s, local_client(request)):
         raise SubsonicError(ERR_WRONG_CREDENTIALS, "Wrong username or password")
     # return a small object the endpoints can use (username + client)
     return {"username": u, "client": c}

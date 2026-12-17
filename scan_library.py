@@ -15,6 +15,8 @@ manifest.csv — единый список треков с id, путём и м�
 
 import argparse
 import csv
+import tempfile
+from app.library_index import identity, mapping, previous
 from pathlib import Path
 
 from mutagen import File as MutagenFile
@@ -44,12 +46,28 @@ def main():
     args = ap.parse_args()
 
     root = Path(args.root)
+    if not root.is_dir():
+        ap.error("Папка библиотеки недоступна")
+    out_path = Path(args.out)
+    known = previous(out_path.with_name("tracks.db"))
+    if out_path.exists():
+        with out_path.open(encoding="utf-8-sig", newline="") as src:
+            known.extend((int(row["id"]), row["path"]) for row in csv.DictReader(src))
+    assigned = mapping(known)
+    next_id = max(assigned.values(), default=-1) + 1
     rows = []
     for path in sorted(root.rglob("*")):
-        if path.suffix.lower() in AUDIO_EXTS:
+        if path.suffix.lower() in AUDIO_EXTS and path.is_file():
+            key = identity(path)
+            if key not in assigned:
+                assigned[key] = next_id
+                next_id += 1
+            stat = path.stat()
             artist, title, duration = read_tags(path)
             rows.append({
-                "id": len(rows),
+                "id": assigned[key],
+                "size": stat.st_size,
+                "mtime_ns": stat.st_mtime_ns,
                 "path": str(path),
                 "artist": artist,
                 "title": title,
@@ -58,12 +76,14 @@ def main():
             if len(rows) % 500 == 0:
                 print(f"...обработано {len(rows)}")
 
-    out_path = Path(args.out)
+    if not rows:
+        ap.error("Нет аудиофайлов, манифест сохранён без изменений")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with out_path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=["id", "path", "artist", "title", "duration"])
+    with tempfile.NamedTemporaryFile("w", dir=out_path.parent, delete=False, newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["id", "path", "artist", "title", "duration", "size", "mtime_ns"])
         writer.writeheader()
         writer.writerows(rows)
+    Path(f.name).replace(out_path)
 
     print(f"Готово: {len(rows)} треков -> {out_path}")
 

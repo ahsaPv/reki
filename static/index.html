@@ -131,8 +131,7 @@
     padding: 40px 10px;
   }
 
-  .user-profile { margin-top: auto; display: flex; align-items: center; gap: 10px; padding: 10px; background: var(--bg-elevated); border-radius: var(--radius-sm); cursor: pointer; transition: background 0.15s; }
-  .user-profile:hover { background: var(--bg-hover); }
+  .user-profile { margin-top: auto; display: flex; align-items: center; gap: 10px; padding: 10px; background: var(--bg-elevated); border-radius: var(--radius-sm); cursor: default; }
   .avatar { width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, #6366f1, #a855f7); display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: bold; }
   .user-info { flex: 1; overflow: hidden; }
   .user-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -354,11 +353,11 @@
       </li>
     </ul>
 
-    <div class="user-profile" onclick="openAuthModal()" title="Сменить профиль">
+    <div class="user-profile">
       <div class="avatar" id="avatar-initial">U</div>
       <div class="user-info">
         <div class="user-name" id="current-username">User</div>
-        <div class="user-role">Локальный профиль</div>
+        <div class="user-role">Аккаунт Reki</div>
       </div>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--text-muted)"><polyline points="9 18 15 12 9 6"/></svg>
     </div>
@@ -511,19 +510,6 @@
 </div>
 
 
-<!-- Модальное окно авторизации -->
-<div id="auth-modal" class="modal-overlay" style="display: none;">
-  <div class="modal-box">
-    <div class="modal-title">Профиль пользователя</div>
-    <div class="modal-desc">Введите имя пользователя, чтобы сохранять историю и любимые треки.</div>
-    <input type="text" id="username-input" class="modal-input" placeholder="Ваше имя...">
-    <div class="modal-actions">
-      <button class="btn-pill" onclick="closeAuthModal()">Отмена</button>
-      <button class="btn-pill btn-pill-primary" onclick="saveUsername()">Сохранить</button>
-    </div>
-  </div>
-</div>
-
 <script>
 const API = "";
 let currentTrackList = []; // Текущий список треков на экране
@@ -587,29 +573,24 @@ function htmlEscape(value) {
     .replace(/'/g, "&#039;");
 }
 
+function entityLink(kind, label) {
+  return `<span class="entity-link" data-entity="${kind}">${htmlEscape(label)}</span>`;
+}
+
+document.addEventListener("click", event => {
+  const link = event.target.closest("[data-entity]");
+  if (!link) return;
+  event.stopPropagation();
+  if (link.dataset.entity === "artist") openArtistPage(link.textContent);
+  else openAlbumPage(link.textContent);
+}, true);
+
 function renderArtistLink(track) {
-  const artists = splitArtistNames(trackArtistLabel(track));
-  if (!artists.length) return htmlEscape("Неизвестный исполнитель");
-  return artists.map((artist, idx) => {
-    const encoded = encodeURIComponent(artist);
-    return `<span class="entity-link" onclick="event.stopPropagation(); openArtistPage('${encoded}')">${htmlEscape(artist)}</span>` + (idx < artists.length - 1 ? '<span>; </span>' : '');
-  }).join('');
-}
-
-function renderAlbumLink(track) {
-  const album = trackAlbumLabel(track);
-  return `<span class="entity-link" onclick="event.stopPropagation(); openAlbumPage('${encodeURIComponent(album)}')">${htmlEscape(album)}</span>`;
-}
-
-// Аргументы приходят закодированными через encodeURIComponent.
-// Декодируем один раз, чтобы получить реальное имя сущности.
-function decodeArg(value) {
-  if (!value) return "";
-  try { return decodeURIComponent(value); } catch (e) { return value; }
+  return splitArtistNames(trackArtistLabel(track)).map(a => entityLink("artist", a)).join("; ");
 }
 
 function openArtistPage(artist) {
-  const decodedArtist = decodeArg(artist || "");
+  const decodedArtist = artist || "";
   currentView = 'artist';
   currentEntity = decodedArtist;
   document.querySelectorAll(".nav-item").forEach(item => item.classList.remove("active"));
@@ -622,7 +603,7 @@ function openArtistPage(artist) {
 }
 
 function openAlbumPage(album) {
-  const decodedAlbum = decodeArg(album || "");
+  const decodedAlbum = album || "";
   currentView = 'album';
   currentEntity = decodedAlbum;
   document.querySelectorAll(".nav-item").forEach(item => item.classList.remove("active"));
@@ -651,38 +632,21 @@ async function loadAlbum(album) {
 }
 
 // Инициализация пользователя
-let username = localStorage.getItem("music_app_username");
-if (!username) {
-  username = "User_" + Math.floor(Math.random() * 9000 + 1000);
-  localStorage.setItem("music_app_username", username);
-}
-updateUserDisplay();
-
 function getHeaders() {
-  return { "X-User": username, "Content-Type": "application/json" };
+  return { "Content-Type": "application/json" };
 }
 
-function updateUserDisplay() {
+async function loadProfile() {
+  const response = await fetch("/me");
+  if (!response.ok) return;
+  const {username} = await response.json();
   document.getElementById("current-username").textContent = username;
   document.getElementById("avatar-initial").textContent = (username[0] || "U").toUpperCase();
 }
 
-function openAuthModal() {
-  document.getElementById("username-input").value = username;
-  document.getElementById("auth-modal").style.display = "flex";
-}
-function closeAuthModal() {
-  document.getElementById("auth-modal").style.display = "none";
-}
-async function saveUsername() {
-  const val = document.getElementById("username-input").value.trim();
-  if (val) {
-    username = val;
-    localStorage.setItem("music_app_username", username);
-    updateUserDisplay();
-    closeAuthModal();
-    await initData();
-  }
+function rowTrackId(tr) {
+  const id = tr.dataset.id;
+  return id && id.length < 40 ? Number(id) : id;
 }
 
 function formatDuration(sec) {
@@ -778,10 +742,10 @@ function renderTrackTable(tracks) {
       <td>
         <div class="track-col-info">
           <div class="track-thumb">
-            <img src="${defaultTrackIcon(track) || '/static/default-cover.svg'}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="this.onerror=null;this.src='/static/default-cover.svg';">
+            <img src="${htmlEscape(defaultTrackIcon(track) || '/static/default-cover.svg')}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="this.onerror=null;this.src='/static/default-cover.svg';">
           </div>
           <div class="track-col-text">
-            <div class="track-col-title">${track.title || "(без названия)"}</div>
+            <div class="track-col-title">${htmlEscape(track.title || "(без названия)")}</div>
             <div class="track-col-artist">${renderArtistLink(track)}</div>
           </div>
         </div>
@@ -858,8 +822,8 @@ function updateQueueUI() {
     el.className = "queue-item";
     el.innerHTML = `
       <div class="queue-item-info" onclick="playFromQueue(${idx})">
-        <div class="queue-item-title">${track.title || "(без названия)"}</div>
-        <div class="queue-item-artist">${track.artist || "Неизвестный"}</div>
+        <div class="queue-item-title">${htmlEscape(track.title || "(без названия)")}</div>
+        <div class="queue-item-artist">${htmlEscape(track.artist || "Неизвестный")}</div>
       </div>
       <button class="icon-btn" onclick="removeFromQueue(${idx})" style="width:28px;height:28px;" title="Убрать из очереди">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -911,13 +875,13 @@ function updateNowPlayingUI(track) {
   const album = trackAlbumLabel(track);
 
   document.getElementById("bar-title").textContent = track.title || "(без названия)";
-  document.getElementById("bar-artist").innerHTML = `<span class="entity-link" onclick="event.stopPropagation(); openArtistPage('${encodeURIComponent(artist)}')">${htmlEscape(artist)}</span>`;
+  document.getElementById("bar-artist").innerHTML = entityLink("artist", artist);
   const barAlbum = document.getElementById("bar-album");
-  if (barAlbum) barAlbum.innerHTML = `<span class="entity-link" onclick="event.stopPropagation(); openAlbumPage('${encodeURIComponent(album)}')">${htmlEscape(album)}</span>`;
+  if (barAlbum) barAlbum.innerHTML = entityLink("album", album);
   document.getElementById("side-np-title").textContent = track.title || "(без названия)";
-  document.getElementById("side-np-artist").innerHTML = `<span class="entity-link" onclick="event.stopPropagation(); openArtistPage('${encodeURIComponent(artist)}')">${htmlEscape(artist)}</span>`;
+  document.getElementById("side-np-artist").innerHTML = entityLink("artist", artist);
   const sideAlbum = document.getElementById("side-np-album");
-  if (sideAlbum) sideAlbum.innerHTML = `<span class="entity-link" onclick="event.stopPropagation(); openAlbumPage('${encodeURIComponent(album)}')">${htmlEscape(album)}</span>`;
+  if (sideAlbum) sideAlbum.innerHTML = entityLink("album", album);
 }
 
 // Сохраняем текущий трек и позицию воспроизведения на сервере для этого пользователя,
@@ -927,7 +891,7 @@ function saveNowPlaying(trackId, position) {
   fetch(`${API}/now-playing`, {
     method: "POST",
     headers: getHeaders(),
-    body: JSON.stringify({ track_id: parseInt(trackId, 10), position: position || 0 })
+    body: JSON.stringify({ track_id: trackId, position: position || 0 })
   }).catch(err => console.error("Не удалось сохранить now-playing:", err));
 }
 
@@ -942,8 +906,8 @@ async function restoreNowPlaying() {
     audio.src = `${API}/stream/${track.id}`;
     updateNowPlayingUI(track);
     updateLikeButtonsUI();
-    if (track.id) loadRecommendations(track.id);
-    if (track.id) loadLyrics(track.id);
+    if (track.id != null) loadRecommendations(track.id);
+    if (track.id != null) loadLyrics(track.id);
 
     const pos = Number(data.position) || 0;
     const applyPosition = () => {
@@ -1072,10 +1036,12 @@ async function toggleLike(trackId) {
   const isLiked = favoritesSet.has(trackId);
   try {
     if (isLiked) {
-      await fetch(`${API}/favorites/${trackId}`, { method: "DELETE", headers: getHeaders() });
+      const response = await fetch(`${API}/favorites/${trackId}`, { method: "DELETE", headers: getHeaders() });
+      if (!response.ok) throw new Error("Не удалось обновить избранное");
       favoritesSet.delete(trackId);
     } else {
-      await fetch(`${API}/favorites`, { method: "POST", headers: getHeaders(), body: JSON.stringify({ track_id: trackId }) });
+      const response = await fetch(`${API}/favorites`, { method: "POST", headers: getHeaders(), body: JSON.stringify({ track_id: trackId }) });
+      if (!response.ok) throw new Error("Не удалось обновить избранное");
       favoritesSet.add(trackId);
     }
     document.getElementById("fav-count").textContent = favoritesSet.size;
@@ -1086,7 +1052,7 @@ async function toggleLike(trackId) {
 
 function updateLikeButtonsUI() {
   document.querySelectorAll(".track-row").forEach(tr => {
-    const id = parseInt(tr.dataset.id);
+    const id = rowTrackId(tr);
     const btn = tr.querySelector(".track-col-actions .icon-btn");
     if (btn) {
       const isLiked = favoritesSet.has(id);
@@ -1110,7 +1076,7 @@ function updatePlayingStateUI() {
   document.getElementById("pause-icon").style.display = isPlaying ? "block" : "none";
 
   document.querySelectorAll(".track-row").forEach(tr => {
-    const id = parseInt(tr.dataset.id);
+    const id = rowTrackId(tr);
     const playBtn = tr.querySelector(".play-btn");
     if (currentTrack && id === currentTrack.id) {
       tr.classList.add("playing");
@@ -1150,8 +1116,8 @@ async function loadRecommendations(trackId) {
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="color:var(--text-muted)"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
         </div>
         <div class="track-col-text" style="flex:1;">
-          <div class="track-col-title" style="font-size:12.5px;">${track.title || "(без названия)"}</div>
-          <div class="track-col-artist" style="font-size:11px;">${track.artist || "Неизвестный"}</div>
+          <div class="track-col-title" style="font-size:12.5px;">${htmlEscape(track.title || "(без названия)")}</div>
+          <div class="track-col-artist" style="font-size:11px;">${htmlEscape(track.artist || "Неизвестный")}</div>
         </div>
         <span class="similarity-tag">${(track.similarity * 100).toFixed(0)}%</span>
       `;
@@ -1166,12 +1132,12 @@ async function loadRecommendations(trackId) {
 }
 
 async function recordHistory(trackId) {
-  if (!trackId) return;
+  if (trackId == null) return;
   try {
     const res = await fetch(`${API}/history`, {
       method: "POST",
       headers: getHeaders(),
-      body: JSON.stringify({ track_id: parseInt(trackId, 10), completed: true })
+      body: JSON.stringify({ track_id: trackId, completed: true })
     });
     
     if (!res.ok) {
@@ -1361,6 +1327,7 @@ window.addEventListener("keydown", (e) => {
 });
 
 async function initData() {
+  await loadProfile();
   const params = new URLSearchParams(location.search);
   const query = params.get("q") || "";
   const view = params.get("view") || "library";
@@ -1377,9 +1344,9 @@ async function initData() {
   } else if (view === "history") {
     switchView("history");
   } else if (view === "artist" && artist) {
-    openArtistPage(encodeURIComponent(artist));
+    openArtistPage(artist);
   } else if (view === "album" && album) {
-    openAlbumPage(encodeURIComponent(album));
+    openAlbumPage(album);
   } else {
     currentView = "library";
     updateUrlState();

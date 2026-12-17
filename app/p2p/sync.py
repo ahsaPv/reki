@@ -14,6 +14,7 @@ import json
 import os
 import sqlite3
 import time
+import re
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -79,7 +80,7 @@ def _post_json(url: str, body: dict):
 
 def _norm_record(rec: dict) -> dict | None:
     infohash = str(rec.get("infohash") or "").strip().lower()
-    if not infohash:
+    if not re.fullmatch("[0-9a-f]{40}", infohash):
         return None
     return {
         "infohash": infohash,

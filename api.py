@@ -13,17 +13,19 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from fastapi import FastAPI, Depends, Header, HTTPException, Query, Body, Request
+from fastapi import FastAPI, Depends, HTTPException, Query, Body, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from mutagen import File as MutagenFile
 
 from app.config import settings
+from app.track_ids import parse_id, restore_id, store_id
+from app.web_auth import WebAuth
+from app.subsonic import userdata
 
 
 BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
-DB_PATH = DATA_DIR / "tracks.db"
+DB_PATH = settings.db_path
 STATIC_DIR = BASE_DIR / "static"
 
 
@@ -79,6 +81,7 @@ class _ViewSuffixMiddleware:
 
 
 app.add_middleware(_ViewSuffixMiddleware)
+app.add_middleware(WebAuth)
 
 
 @app.exception_handler(SubsonicError)
@@ -92,14 +95,23 @@ async def _generic_error_handler(request, exc: Exception):
     # Keep unexpected failures inside the Subsonic envelope instead of leaking a
     # plain FastAPI 500 HTML/JSON body out to Subsonic clients.
     fmt = request.query_params.get("f", "xml")
-    return error_response(0, str(exc) or "Generic error", fmt)
+    if request.url.path.startswith("/rest/"):
+        return error_response(0, "Generic error", fmt)
+    return JSONResponse({"detail": "Internal server error"}, status_code=500)
 
 
 app.include_router(subsonic_router)
 
-# keep in-process favorite and history stores by X-User
-favorites = {}
-history = {}
+def web_id(value):
+    try:
+        return parse_id(value)
+    except ValueError:
+        raise HTTPException(422, detail="Invalid track ID")
+
+
+@app.get("/me")
+def profile(request: Request):
+    return {"username": request.state.user}
 
 
 def connect_db():
@@ -197,14 +209,6 @@ def track_to_json(row: sqlite3.Row) -> dict[str, Any]:
         "icon_url": f"/track-icon/{row['id']}",
         "cover_url": f"/track-icon/{row['id']}",
     }
-
-
-def get_track_by_id(track_id: int) -> dict[str, Any] | None:
-    with connect_db() as conn:
-        row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
-        if not row:
-            return None
-        return track_to_json(row)
 
 
 def track_model_to_json(track) -> dict[str, Any]:
@@ -317,9 +321,6 @@ def artist_page(artist: str | None = None, name: str | None = None):
     return out
 
 
-_ICON_HEX = set("0123456789abcdef")
-
-
 @app.get("/track-icon/{track_id}")
 async def track_icon(track_id: str, storage=Depends(get_storage)):
     """Cover art for a track: local int ids and network infohash ids.
@@ -328,13 +329,9 @@ async def track_icon(track_id: str, storage=Depends(get_storage)):
     local ones (embedded artwork first). Always answers with the default
     cover instead of an error when nothing is found.
     """
-    raw = (track_id or "").strip()
-    lowered = raw.lower()
-    if raw.isdigit():
-        tid: int | str = int(raw)
-    elif len(lowered) == 40 and all(c in _ICON_HEX for c in lowered):
-        tid = lowered
-    else:
+    try:
+        tid = parse_id(track_id)
+    except ValueError:
         return FileResponse(STATIC_DIR / "default-cover.svg")
     try:
         art = await storage.read_cover(tid)
@@ -347,13 +344,13 @@ async def track_icon(track_id: str, storage=Depends(get_storage)):
 
 
 @app.get("/lyrics/{track_id}")
-async def track_lyrics(track_id: int, storage=Depends(get_storage)):
+async def track_lyrics(track_id: str, storage=Depends(get_storage)):
     """Lyrics for a track: sidecar .lrc (synchronized) or embedded tags.
 
     Returns ``{"synced": bool, "lines": [{"start": <ms>, "value": <text>}
     | {"value": <text>}, ...]}``. Returns 404 when a track has no lyrics.
     """
-    lyrics = await storage.read_lyrics(track_id)
+    lyrics = await storage.read_lyrics(web_id(track_id))
     if not lyrics or not lyrics.lines:
         raise HTTPException(404, detail="lyrics not found")
     return {"synced": bool(lyrics.synced), "lines": lyrics.lines}
@@ -364,12 +361,7 @@ STREAM_CHUNK_SIZE = 256 * 1024
 
 @app.get("/stream/{track_id}")
 async def stream(track_id: str, request: Request, storage=Depends(get_storage)):
-    raw = track_id
-    try:
-        tid: int | str = int(raw) if raw.isdigit() else raw
-    except (TypeError, ValueError):
-        raise HTTPException(404, detail="track not found")
-
+    tid = web_id(track_id)
     handle = await storage.get_file_path_or_stream(tid)
     if handle is None:
         raise HTTPException(404, detail="file not found")
@@ -436,11 +428,14 @@ async def stream(track_id: str, request: Request, storage=Depends(get_storage)):
 
 
 @app.get("/recommend")
-def recommend(track_id: int = Query(...), n: int = Query(default=15)):
+def recommend(track_id: str = Query(...), n: int = Query(default=15)):
+    track_id = web_id(track_id)
+    if isinstance(track_id, str):
+        return []
     n = max(1, min(n, 50))
     try:
-        ids = np.load(DATA_DIR / "ids.npy")
-        embeddings = np.load(DATA_DIR / "embeddings.npy")
+        ids = np.load(settings.ids_path)
+        embeddings = np.load(settings.embeddings_path)
         with connect_db() as conn:
             rows = conn.execute("SELECT * FROM tracks ORDER BY id").fetchall()
         row_by_id = {int(r["id"]): r for r in rows}
@@ -491,66 +486,48 @@ def recommend(track_id: int = Query(...), n: int = Query(default=15)):
         return [dict(track_to_json(r), similarity=0.0) for r in rows]
 
 
+async def _web_tracks(catalog, ids):
+    tracks = []
+    for tid in ids:
+        track = await catalog.get_by_id(tid)
+        if track is not None:
+            tracks.append(track_model_to_json(track))
+    return tracks
+
+
 @app.get("/favorites")
-def favorites_list(X_User: str = Header(default="User")):
-    user = X_User or "User"
-    ids = favorites.get(user, set())
-    if not ids:
-        return []
-    with connect_db() as conn:
-        params = ",".join("?" for _ in ids)
-        rows = conn.execute(f"SELECT * FROM tracks WHERE id IN ({params}) ORDER BY id", tuple(ids)).fetchall()
-    return [track_to_json(r) for r in rows]
+async def favorites_list(request: Request, catalog=Depends(get_catalog)):
+    return await _web_tracks(catalog, sorted(userdata.starred_ids(request.state.user), key=str))
 
 
 @app.post("/favorites")
-def add_favorite(payload: dict[str, Any] = Body(...), X_User: str = Header(default="User")):
-    user = X_User or "User"
-    track_id = int(payload.get("track_id"))
-    ids = favorites.setdefault(user, set())
-    ids.add(track_id)
-    return {"ok": True, "user": user, "track_id": track_id}
+def add_favorite(request: Request, payload: dict[str, Any] = Body(...)):
+    tid = web_id(payload.get("track_id"))
+    userdata.star(request.state.user, tid)
+    return {"ok": True, "user": request.state.user, "track_id": tid}
 
 
 @app.delete("/favorites/{track_id}")
-def remove_favorite(track_id: int, X_User: str = Header(default="User")):
-    user = X_User or "User"
-    ids = favorites.setdefault(user, set())
-    ids.discard(track_id)
-    return {"ok": True, "user": user, "track_id": track_id}
+def remove_favorite(track_id: str, request: Request):
+    tid = web_id(track_id)
+    userdata.unstar(request.state.user, tid)
+    return {"ok": True, "user": request.state.user, "track_id": tid}
 
 
 @app.get("/history")
-def history_list(limit: int = Query(default=50), X_User: str = Header(default="User")):
-    user = X_User or "User"
-    ids = history.get(user, [])
-    ids = ids[:limit]
-    if not ids:
-        return []
-    place = ",".join("?" for _ in ids)
+async def history_list(request: Request, limit: int = Query(50, ge=1, le=500),
+                       catalog=Depends(get_catalog)):
     with connect_db() as conn:
-        rows = conn.execute(f"SELECT * FROM tracks WHERE id IN ({place}) ORDER BY id DESC", tuple(ids)).fetchall()
-    return [track_to_json(r) for r in rows]
+        rows = conn.execute(
+            "SELECT track_id FROM user_scrobbles WHERE user=? "
+            "GROUP BY track_id ORDER BY MAX(id) DESC LIMIT ?", (request.state.user, limit)
+        ).fetchall()
+    return await _web_tracks(catalog, (restore_id(row[0]) for row in rows))
 
 
 @app.post("/history")
-def record_history(payload: dict[str, Any] = Body(...), X_User: str = Header(default="User")):
-    user = X_User or "User"
-    raw_id = payload.get("track_id")
-    if raw_id is None:
-        return {"ok": False}
-    try:
-        track_id = int(raw_id)
-    except (TypeError, ValueError):
-        return {"ok": False}
-    if not track_id:
-        return {"ok": False}
-    user_hist = history.setdefault(user, [])
-    if track_id not in user_hist:
-        user_hist.insert(0, track_id)
-    # retention
-    user_hist = user_hist[:100]
-    history[user] = user_hist
+def record_history(request: Request, payload: dict[str, Any] = Body(...)):
+    userdata.record_scrobble(request.state.user, web_id(payload.get("track_id")))
     return {"ok": True}
 
 
@@ -862,9 +839,9 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 @app.get("/now-playing")
-def get_now_playing(X_User: str = Header(default="User")):
+async def get_now_playing(request: Request, catalog=Depends(get_catalog)):
     """Return the last played track and position for the current user."""
-    user = X_User or "User"
+    user = request.state.user
     with connect_db() as conn:
         row = conn.execute(
             "SELECT current_track_id, position FROM user_state WHERE user = ?",
@@ -872,18 +849,18 @@ def get_now_playing(X_User: str = Header(default="User")):
         ).fetchone()
     if not row or row["current_track_id"] is None:
         return {"track": None, "position": 0.0}
-    track = get_track_by_id(int(row["current_track_id"]))
+    track = await catalog.get_by_id(restore_id(row["current_track_id"]))
     if not track:
         return {"track": None, "position": 0.0}
-    return {"track": track, "position": float(row["position"] or 0.0)}
+    return {"track": track_model_to_json(track), "position": float(row["position"] or 0.0)}
 
 
 @app.post("/now-playing")
-def set_now_playing(payload: dict[str, Any] = Body(...), X_User: str = Header(default="User")):
+def set_now_playing(request: Request, payload: dict[str, Any] = Body(...)):
     """Persist the currently playing track and playback position for the user."""
-    user = X_User or "User"
+    user = request.state.user
     raw_track_id = payload.get("track_id")
-    track_id = int(raw_track_id) if raw_track_id is not None else None
+    track_id = web_id(raw_track_id)
     try:
         position = float(payload.get("position") or 0.0)
     except (TypeError, ValueError):
@@ -898,16 +875,16 @@ def set_now_playing(payload: dict[str, Any] = Body(...), X_User: str = Header(de
                 position = excluded.position,
                 updated_at = excluded.updated_at
             """,
-            (user, track_id, position, time.time()),
+            (user, store_id(track_id), position, time.time()),
         )
         conn.commit()
     return {"ok": True, "user": user, "track_id": track_id, "position": position}
 
 
 @app.delete("/now-playing")
-def clear_now_playing(X_User: str = Header(default="User")):
+def clear_now_playing(request: Request):
     """Clear the stored now-playing state for the user."""
-    user = X_User or "User"
+    user = request.state.user
     with connect_db() as conn:
         conn.execute(
             "UPDATE user_state SET current_track_id = NULL, position = 0, updated_at = ? WHERE user = ?",

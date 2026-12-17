@@ -235,7 +235,7 @@ Custom lightweight web player at `GET /` that:
 - Streams audio via the standard Subsonic-compatible `stream/{track_id}` endpoint (with Range header support).
 - Fetches cover art from `/track-icon/{track_id}`.
 - Displays lyrics via `/lyrics/{track_id}`.
-- Supports track favorites and playback history by X-User header.
+- Supports track favorites and playback history for the authenticated user.
 
 ---
 
@@ -356,7 +356,7 @@ reki/
 |---|----------|-------------|--------|--------|
 | 1 | **P2P catalog** | `list_albums()` for P2PCatalogProvider returns empty or stale when combining local + remote. The album lists don't properly show tracks from the network. | Remote users can't browse albums of shared content | Medium |
 | 2 | **Missing P2P lyrics** | `P2PStorageProvider.read_lyrics()` always returns `None` for infohash ids. Lyrics are never shown for remote tracks even when embedded in the audio file. | Poor UX for streaming remote tracks | Low-Medium (need to read tag from partial download) |
-| 3 | **Single-user auth** | Subsonic auth uses hardcoded static username/password (`admin/admin` by default). There's no user management, per-user libraries, or multi-user isolation. | Not suitable for shared deployments | Medium |
+| 3 | **Account storage** | Subsonic token authentication still uses plaintext passwords stored in SQLite. Protect the database and backups. | Database access exposes credentials | High |
 | 4 | **Embedding similarity only local** | `find_similar()` only works on local embeddings. Remote tracks discovered via P2P can never be recommended, and their embeddings aren't available for the cluster. | Recommendations degrade as more content goes remote | High (need distributed vector index) |
 
 ### Medium-impact improvements
@@ -375,7 +375,7 @@ reki/
 - **Hybrid peer discovery is innovative**: Using both the centralized manifest tracker for known-seeder IPs and standard BitTorrent tracker/DHT as fallback provides fast start without losing decentralization resilience.
 - **Cache layout with hardlinks minimizes I/O**: Serving from libtorrent's sparse file directly avoids double-copying; the hardlink at the cache root is just a different path to the same inode.
 - **Timing diagnostics are valuable but opaque**: CSV logs under `data/timing/` capture exact latency of each download phase, but no aggregation or visualization exists — this data should feed into a monitoring dashboard.
-- **Web player at `/static/index.html` is independent from Subsonic clients**: It uses custom endpoints (`/tracks`, `/album`, `/recommend`) rather than the Subsonic API, meaning it has its own authentication model (X-User header) and feature set — this duplication should be noted.
+- **Web player at `/static/index.html` is independent from Subsonic clients**: It uses custom endpoints (`/tracks`, `/album`, `/recommend`) rather than the Subsonic API, meaning the browser uses HTTP Basic with the same accounts as Subsonic.
 
 ### Low-priority / cleanup items
 
@@ -385,3 +385,22 @@ reki/
 | 11 | Health check transport | `_tracker_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))` creates a new opener per call site; should be a class-level constant or cached session. |
 | 12 | Subsonic `/getOpenSubsonicExtensions` | Returns hardcoded extension list instead of dynamically advertising supported features based on runtime config. |
 | 13 | Transcoding process leaks | If ffmpeg crashes unexpectedly, the Piped subprocess stdout is not properly cleaned up on all return paths in `_transcode_stream`. |
+
+## Upgrading existing installations
+
+The web player and web API require HTTP Basic authentication. The server ignores
+`X-User`. Subsonic clients keep their existing authentication protocol. Both
+interfaces reject the default password `admin` for non-loopback clients.
+Before enabling remote access or a local reverse proxy, run
+`python set_password.py admin` in the server environment and use HTTPS.
+The command updates an existing account in the configured database. Changing
+the bootstrap environment variables alone does not update existing accounts.
+
+Keep the scan manifest beside the active `tracks.db`, for example with
+`scan_library.py --out data/manifest.csv` and `merge.py --out-dir data`.
+Back up the database, manifest and vector files together before upgrading.
+IDs follow paths. Moving a file to a new path can assign a new ID.
+New chunks record fingerprints of the path, size and modification time
+from the manifest. Use fresh output files when rerunning extraction on old
+chunks. Only use `merge.py --allow-legacy-chunks` after independently matching
+the old IDs and audio files to the current manifest.

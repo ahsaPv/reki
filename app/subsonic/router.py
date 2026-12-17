@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from ..config import settings
+from ..track_ids import parse_id
 from ..providers.catalog import SqliteCatalogProvider, TrackCatalogProvider
 from ..providers.factory import get_catalog, get_similarity, get_storage
 from ..providers.similarity import SimilarityProvider
@@ -62,13 +63,9 @@ def _parse_song_id(raw_id: str):
     Kept lenient exactly like the previous int-only parsing for non-int values:
     anything that is neither raises the same Subsonic "Song not found" error.
     """
-    s = (raw_id or "").strip()
-    lowered = s.lower()
-    if len(lowered) == 40 and all(c in _HEX_DIGITS for c in lowered):
-        return lowered
     try:
-        return int(s)
-    except (TypeError, ValueError):
+        return parse_id(raw_id)
+    except ValueError:
         raise SubsonicError(ERR_NOT_FOUND, "Song not found")
 
 
@@ -721,7 +718,7 @@ def _playlist_shape(p: dict, tracks: list | None = None) -> dict:
     return {
         "id": str(p["id"]),
         "name": p["name"],
-        "owner": "admin",
+        "owner": p["owner"],
         "songCount": count,
         "duration": duration,
         "created": p.get("created_at", "1970-01-01T00:00:00"),
@@ -730,7 +727,7 @@ def _playlist_shape(p: dict, tracks: list | None = None) -> dict:
     }
 
 
-async def _load_tracks(catalog, track_ids: list[int]):
+async def _load_tracks(catalog, track_ids: list[int | str]):
     out = []
     for tid in track_ids:
         t = await catalog.get_by_id(tid)
@@ -748,7 +745,7 @@ async def get_playlist(
 ):
     if not id:
         raise SubsonicError(ERR_MISSING_PARAM, "Missing parameter id")
-    pl = userdata.get_playlist(_parse_int(id))
+    pl = userdata.get_playlist(_parse_int(id), auth["username"])
     if not pl:
         raise SubsonicError(ERR_NOT_FOUND, "Playlist not found")
     tracks = await _load_tracks(catalog, pl["track_ids"])
@@ -769,21 +766,23 @@ async def create_playlist(
     user = auth["username"]
     # createPlaylist with playlistId acts as an update
     if playlistId:
-        _apply_playlist_items(playerId=_parse_int(playlistId), song_ids=[_parse_int(s) for s in songId])
+        if not userdata.get_playlist(_parse_int(playlistId), user):
+            raise SubsonicError(ERR_NOT_FOUND, "Playlist not found")
+        _apply_playlist_items(playerId=_parse_int(playlistId), song_ids=[_parse_song_id(s) for s in songId])
         return ok_response({}, _fmt(request))
     if not name:
         raise SubsonicError(ERR_MISSING_PARAM, "Missing parameter name")
+    ids = [_parse_song_id(s) for s in songId]
     pid = userdata.create_playlist(user, name)
-    ids = [_parse_int(s) for s in songId]
     if ids:
         userdata.set_playlist_songs(pid, ids)
-    pl = userdata.get_playlist(pid)
+    pl = userdata.get_playlist(pid, auth["username"])
     tracks = await _load_tracks(catalog, pl["track_ids"])
     shape = _playlist_shape(pl, tracks)
     return ok_response({"playlist": shape}, _fmt(request))
 
 
-def _apply_playlist_items(playerId: int, song_ids: list[int]) -> None:
+def _apply_playlist_items(playerId: int, song_ids: list[int | str]) -> None:
     userdata.set_playlist_songs(playerId, song_ids)
 
 
@@ -799,7 +798,7 @@ async def update_playlist(
     if not playlistId:
         raise SubsonicError(ERR_MISSING_PARAM, "Missing parameter playlistId")
     pid = _parse_int(playlistId)
-    pl = userdata.get_playlist(pid)
+    pl = userdata.get_playlist(pid, auth["username"])
     if not pl:
         raise SubsonicError(ERR_NOT_FOUND, "Playlist not found")
     if name:
@@ -809,8 +808,8 @@ async def update_playlist(
     if songIdToAdd:
         current = list(pl["track_ids"])
         for s in songIdToAdd:
-            tid = _parse_int(s)
-            if tid and tid not in current:
+            tid = _parse_song_id(s)
+            if tid not in current:
                 current.append(tid)
         userdata.set_playlist_songs(pid, current)
     return ok_response({}, _fmt(request))
@@ -832,6 +831,8 @@ async def delete_playlist(
 ):
     if not id:
         raise SubsonicError(ERR_MISSING_PARAM, "Missing parameter id")
+    if not userdata.get_playlist(_parse_int(id), auth["username"]):
+        raise SubsonicError(ERR_NOT_FOUND, "Playlist not found")
     userdata.delete_playlist(_parse_int(id))
     return ok_response({}, _fmt(request))
 
@@ -850,10 +851,7 @@ async def star(
 ):
     user = auth["username"]
     for sid in id:
-        try:
-            userdata.star(user, int(sid))
-        except ValueError:
-            pass
+        userdata.star(user, _parse_song_id(sid))
     return ok_response({}, _fmt(request))
 
 
@@ -868,10 +866,7 @@ async def unstar(
 ):
     user = auth["username"]
     for sid in id:
-        try:
-            userdata.unstar(user, int(sid))
-        except ValueError:
-            pass
+        userdata.unstar(user, _parse_song_id(sid))
     return ok_response({}, _fmt(request))
 
 
@@ -902,10 +897,7 @@ async def scrobble(
     if not id:
         raise SubsonicError(ERR_MISSING_PARAM, "Missing parameter id")
     user = auth["username"]
-    try:
-        userdata.record_scrobble(user, int(id))
-    except ValueError:
-        pass
+    userdata.record_scrobble(user, _parse_song_id(id))
     return ok_response({}, _fmt(request))
 
 
@@ -919,7 +911,7 @@ async def get_starred(
 ):
     user = auth["username"]
     ids = userdata.starred_ids(user)
-    tracks = await _load_tracks(catalog, sorted(ids))
+    tracks = await _load_tracks(catalog, sorted(ids, key=str))
     songs = await _songs_shapes(tracks, storage)
     key = "starred2" if request.url.path.endswith("getStarred2.view") else "starred"
     return ok_response(
