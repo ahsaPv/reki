@@ -83,15 +83,15 @@ class PlaybackTests(unittest.IsolatedAsyncioTestCase):
         client.attach_peers_to.assert_called_once_with(ih, sync.fetch_live_peers.return_value)
         self.assertEqual(sum(call.kwargs["timeout"] for call in client.wait_for_range.await_args_list), 12)
 
-    def test_retry_does_not_cancel_connecting_relay(self):
+    def test_duplicate_rendezvous_is_coalesced(self):
         from app.p2p.relay import Relay
         relay = Relay(Mock(), "https://example.org")
         relay.url = "wss://example.org/relay/"
         ih = "a"*40
         task = relay.downloads[ih] = Mock()
-        task.done.return_value = False
-        relay.request(ih, Mock(), retry=True)
+        relay.request(ih)
         task.cancel.assert_not_called()
+        self.assertIs(relay.downloads[ih], task)
 
     def test_route_requires_payload(self):
         client = TorrentClient()
@@ -99,11 +99,9 @@ class PlaybackTests(unittest.IsolatedAsyncioTestCase):
         handle = client._handles[ih] = Mock()
         peer = SimpleNamespace(ip=("1.1.1.1", 10100), down_speed=1, total_download=0, flags=0)
         handle.get_peer_info.return_value = [peer]
-        client.relay = SimpleNamespace(bridges={}, punch_targets={})
         self.assertIsNone(client.connection_type(ih))
         peer.total_download = 50
         self.assertEqual(client.connection_type(ih), "Direct")
-        client.relay.punch_targets[ih] = peer.ip
+        import libtorrent as lt
+        peer.flags = lt.peer_info.holepunched
         self.assertEqual(client.connection_type(ih), "Hole Punch")
-        client.relay.bridges[ih] = peer.ip
-        self.assertEqual(client.connection_type(ih), "Relay")

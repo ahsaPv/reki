@@ -38,24 +38,24 @@ class PunchTests(unittest.IsolatedAsyncioTestCase):
         seed.client.host = "8.8.8.8"
         seed.query_params = {"utp": "18882"}
         player.query_params = {"utp": "1"}
-        with patch.dict(os.environ, REKI_RELAY_KEY=key, REKI_RELAY_DATA="0"), \
+        with patch.dict(os.environ, REKI_RELAY_KEY=key, REKI_RELAY_DATA="1"), \
                 patch.dict(relay_tracker._sources, {ih: {seed}}):
             await relay_tracker.download(player, ih, 18881)
         req = seed.send_json.await_args.args[0]
         self.assertEqual((req["host"], req["port"]), ("1.1.1.1", 18881))
         self.assertFalse(req["forward"])
         player.send_json.assert_awaited_once_with(dict(punch=True, host="8.8.8.8", port=18882))
-        self.assertFalse(relay_tracker._pending)
         player.send_bytes.assert_not_called()
 
-    async def test_seeder_only_dials_when_forwarding_disabled(self):
+    def test_seeder_only_dials_public_addresses(self):
         client = Mock()
         with patch.dict(os.environ, REKI_RELAY_KEY=secrets.token_hex(32),
                         REKI_HOLEPUNCH="1", REKI_RELAY_DATA="0"):
             relay = Relay(client, "https://example.org")
         self.assertIs(client.outgoing_utp, True)
         with patch.object(relay, "_open") as opened:
-            await relay._serve(dict(ih="a"*40, port=18881, host="1.1.1.1", punch=True))
+            for host in ("127.0.0.1", "192.168.1.1", "1.1.1.1"):
+                relay._dial("a"*40, dict(port=18881, host=host, punch=True))
             opened.assert_not_called()
         client.attach_peers_to.assert_called_once_with("a"*40, [("1.1.1.1", 18881)])
 

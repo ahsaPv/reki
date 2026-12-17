@@ -150,13 +150,13 @@ class Settings:
         # node on an interface that does not own the default route.
         raw_listen = _val(ini, "p2p", "listen_on_uplink", "REKI_P2P_LISTEN_ON_UPLINK").strip().lower()
         self.p2p_listen_on_uplink: bool = raw_listen not in ("0", "false", "no", "off")
-        # Outgoing uTP (UDP-based) connections. libtorrent tries uTP first
+        # BEP 55 uses uTP. libtorrent tries uTP first
         # and waits out its ~3.5s connect timeout before falling back to
         # TCP; against nodes whose UDP is filtered this adds seconds to
         # every download start. Inbound uTP stays enabled regardless.
         self.p2p_outgoing_utp: bool = _val(
             ini, "p2p", "outgoing_utp", "REKI_P2P_OUTGOING_UTP"
-        ).strip().lower() in ("1", "true", "yes", "on")
+        ).strip().lower() not in ("0", "false", "no", "off")
         # Write a per-download timing CSV (libtorrent alert log) under
         # data/timing/ — diagnostics for download-start latency.
         self.p2p_timing_log: bool = _val(

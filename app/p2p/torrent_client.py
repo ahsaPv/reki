@@ -53,7 +53,7 @@ class TorrentClient:
         announce_ip: str = "",
         outgoing_interface: str = "",
         listen_on_uplink: bool = True,
-        outgoing_utp: bool = False,
+        outgoing_utp: bool = True,
         timing_probe: TimingProbe | None = None,
     ):
         self._listen_port = int(listen_port)
@@ -80,7 +80,7 @@ class TorrentClient:
         # Outgoing uTP connections (inbound uTP is unaffected). libtorrent
         # dials uTP first and waits out its ~3.5s connect timeout before
         # falling back to TCP; against UDP-filtered peers that penalty hits
-        # every download start. Off by default for this network.
+        # every download start. Leave enabled for BEP 55.
         self.outgoing_utp = bool(outgoing_utp)
         self.resolved_outgoing_interface: str = ""
         self.resolved_listen_interface: str = ""
@@ -278,10 +278,14 @@ class TorrentClient:
             # See outgoing_utp docstring: TCP-first dialing saves the ~3.5s
             # uTP connect timeout on UDP-filtered peers.
             "enable_outgoing_utp": self.outgoing_utp,
+            "enable_incoming_utp": True,
             "user_agent": "reki/0.1",
             # Internal controlled network: bound the wait on dead peers from
             # the tracker's peer list (the 30s default is far too patient).
             "peer_connect_timeout": 4,
+            # The default 60s reconnect floor exceeds our playback deadline.
+            "min_reconnect_time": 3,
+            "utp_num_resends": 8,
             # Downloads are started programmatically and often in parallel;
             # the default active_downloads=3 makes the auto-manage scheduler
             # queue every further torrent behind the first ones.
@@ -648,7 +652,7 @@ class TorrentClient:
         # Stream-friendly: fetch pieces in order so playback can start early.
         handle.set_flags(lt.torrent_flags.sequential_download)
         if self.relay:
-            self.relay.request(infohash, handle)
+            self.relay.request(infohash)
 
         deadline = time.monotonic() + max(0.0, timeout)
         retry = time.monotonic() + 8
@@ -690,13 +694,9 @@ class TorrentClient:
             if not peers:
                 return None
             peer = max(peers, key=lambda p: (p.down_speed, p.total_download))
-            if self.relay and self.relay.bridges.get(ih) == peer.ip:
-                route = "Relay"
-            elif (peer.flags & getattr(lt.peer_info, "holepunched", 0)
-                  or (self.relay and self.relay.punch_targets.get(ih) == peer.ip)):
-                route = "Hole Punch"
-            else:
-                route = "Direct"
+            # A dial attempt, uTP transport or a matching IP alone does not
+            # prove that libtorrent established the connection via BEP 55.
+            route = "Hole Punch" if peer.flags & getattr(lt.peer_info, "holepunched", 0) else "Direct"
             self.last_routes[ih] = route
             return route
         except RuntimeError:
@@ -706,10 +706,8 @@ class TorrentClient:
         handle = self._handles.get(infohash.lower())
         if self.relay and handle is not None:
             status = handle.status()
-            if stalled and not status.download_payload_rate:
-                self.relay.request(infohash, handle, retry=True)
-            elif not status.num_peers:
-                self.relay.request(infohash, handle)
+            if not status.num_peers or (stalled and not status.download_payload_rate):
+                self.relay.request(infohash)
 
     def has_torrent(self, infohash: str) -> bool:
         return str(infohash).lower() in self._handles

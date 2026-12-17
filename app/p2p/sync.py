@@ -296,7 +296,7 @@ class P2PSync:
             {
                 "peer_id": self.peer_id,
                 "interval": self.sync_interval,
-                "port": self.client.listen_port,
+                "port": self.client.session_port() or self.client.listen_port,
                 "ip": self.announce_ip,
                 "tracks": [r for r in self._local_records if os.path.isfile(self._paths[r["infohash"]])],
             },
@@ -357,7 +357,7 @@ class P2PSync:
 
     def _is_self(self, endpoint: tuple[str, int]) -> bool:
         ip, port = endpoint
-        if port != self.client.listen_port:
+        if port != (self.client.session_port() or self.client.listen_port):
             return False
         return bool(self.announce_ip) and ip == self.announce_ip
 
