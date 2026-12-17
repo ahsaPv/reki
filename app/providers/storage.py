@@ -485,12 +485,24 @@ class P2PStorageProvider(TrackStorageProvider):
 
     async def _ensure_remote(self, infohash: str, timeout: float | None = None) -> Path:
         """Return the cached file path, downloading the track if needed."""
-        cached = self._cache.get(infohash)
+        # A previous interrupted transfer may have left an unindexed sparse
+        # file. Let libtorrent verify its pieces before returning any bytes.
+        def usable_cache():
+            path = self._cache.get(infohash)
+            if path is None or self._client is None:
+                return None
+            if not self._client.has_torrent(infohash):
+                return None
+            if not self._client.is_complete(infohash):
+                self._client.resume_peers(infohash)
+            return path
+
+        cached = usable_cache()
         if cached is not None:
             return cached
         lock = self._inflight.setdefault(infohash.lower(), asyncio.Lock())
         async with lock:
-            cached = self._cache.get(infohash)
+            cached = usable_cache()
             if cached is not None:
                 return cached
             if self._client is None:
@@ -507,6 +519,7 @@ class P2PStorageProvider(TrackStorageProvider):
                     infohash,
                     str(dl_dir),
                     peers=known_peers,
+                    record=self._net_record(infohash),
                     timeout=timeout if timeout is not None else self.DOWNLOAD_TIMEOUT,
                 )
             )
@@ -555,7 +568,8 @@ class P2PStorageProvider(TrackStorageProvider):
 
     async def is_available_locally(self, track_id: int | str) -> bool:
         if isinstance(track_id, str):
-            return self._cache.get(track_id) is not None
+            return (self._cache.get(track_id) is not None and self._client is not None
+                    and self._client.is_complete(track_id))
         return await self._local.is_available_locally(track_id)
 
     async def ensure_available(self, track_id: int | str) -> None:

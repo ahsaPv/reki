@@ -25,8 +25,10 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from pydantic import BaseModel, Field
+from app.p2p.relay_tracker import router as relay_router
 
 app = FastAPI(title="reki tracker", version="0.2")
+app.include_router(relay_router)
 
 # infohash -> manifest record. One record per infohash regardless of how many
 # nodes announced it (deduplication requirement).
@@ -53,7 +55,7 @@ class ManifestIn(BaseModel):
     # Torrent listen port of the pushing node and the public address other
     # nodes should dial. Empty ip = use the request source address.
     port: int = 0
-    ip: str = ""
+    ip: str | None = ""
 
 
 def _normalize_record(rec: dict[str, Any]) -> dict[str, Any] | None:
@@ -62,6 +64,8 @@ def _normalize_record(rec: dict[str, Any]) -> dict[str, Any] | None:
         return None
     return {
         "infohash": infohash,
+        "v1": str(rec.get("v1") or ""),
+        "v2": str(rec.get("v2") or ""),
         "artist": str(rec.get("artist") or ""),
         "title": str(rec.get("title") or ""),
         "album": str(rec.get("album") or ""),

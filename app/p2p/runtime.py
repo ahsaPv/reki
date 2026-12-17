@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..config import settings
 from .cache_index import CacheIndex
+from .relay import Relay
 from .sync import P2PSync
 from .timing import TimingProbe
 from .torrent_client import TorrentClient
@@ -26,6 +27,7 @@ class P2PRuntime:
             outgoing_utp=settings.p2p_outgoing_utp,
             timing_probe=self.timing,
         )
+        self.client.relay = Relay(self.client, settings.tracker_url)
         self.cache = CacheIndex(settings.p2p_cache_dir)
         self.sync = P2PSync(
             client=self.client,
@@ -47,9 +49,11 @@ class P2PRuntime:
         for infohash, save_dir, torrent_path in self.cache.for_reseed():
             self.client.seed_downloaded(infohash, str(save_dir), torrent_path)
         await self.sync.start()
+        self.client.relay.start(self.sync.own_infohashes)
 
     async def stop(self) -> None:
         await self.sync.stop()
+        await self.client.relay.stop()
         self.client.stop()
         if self.timing is not None:
             self.timing.close()

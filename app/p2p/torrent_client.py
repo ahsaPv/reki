@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import os
+import re
 import socket
 import threading
 import time
@@ -56,6 +57,7 @@ class TorrentClient:
         timing_probe: TimingProbe | None = None,
     ):
         self._listen_port = int(listen_port)
+        self.relay = None
         # Standard BitTorrent tracker announce URL; empty = announce only
         # via DHT/LSD (no tracker in metainfo or magnet links).
         self.bt_tracker = (bt_tracker or "").strip()
@@ -253,6 +255,9 @@ class TorrentClient:
     def listen_port(self) -> int:
         return self._listen_port
 
+    def session_port(self) -> int:
+        return self._session.listen_port() if self._session is not None else 0
+
     def start(self) -> None:
         if self._session is not None:
             return
@@ -311,8 +316,25 @@ class TorrentClient:
         if session is not None:
             session.pause()
 
-    def _magnet(self, infohash: str) -> str:
-        magnet = f"magnet:?xt=urn:btih:{infohash}"
+    def hashes_for(self, ih: str) -> dict:
+        handle = self._handles.get(ih)
+        if handle is None or not hasattr(handle, "info_hashes"):
+            return {}
+        hashes = handle.info_hashes()
+        return {"v1": str(hashes.v1) if hashes.has_v1() else "",
+                "v2": str(hashes.v2) if hashes.has_v2() else ""}
+
+    def _magnet(self, infohash: str, record: dict | None = None) -> str:
+        # Legacy Reki IDs may be a truncated v2 digest. Keep that ID stable
+        # while supplying both wire hashes for a hybrid torrent handshake.
+        v1 = str((record or {}).get("v1") or "").lower()
+        v2 = str((record or {}).get("v2") or "").lower()
+        if re.fullmatch("[0-9a-f]{64}", v2) and v2[:40] == infohash:
+            magnet = f"magnet:?xt=urn:btmh:1220{v2}"
+            if re.fullmatch("[0-9a-f]{40}", v1):
+                magnet += f"&xt=urn:btih:{v1}"
+        else:
+            magnet = f"magnet:?xt=urn:btih:{infohash}"
         if self.bt_tracker:
             magnet += f"&tr={self.bt_tracker}"
         return magnet
@@ -581,6 +603,7 @@ class TorrentClient:
         save_dir: str,
         peers: list[tuple[str, int]] | None = None,
         timeout: float = 600.0,
+        record: dict | None = None,
     ) -> Path:
         """Download a torrent by infohash into ``save_dir`` and return the
         path of the downloaded file.
@@ -601,7 +624,7 @@ class TorrentClient:
         if handle is None:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                atp = lt.parse_magnet_uri(self._magnet(infohash))
+                atp = lt.parse_magnet_uri(self._magnet(infohash, record))
             atp.save_path = save_dir
             handle = self._session.add_torrent(atp)
             self._handles[infohash] = handle
@@ -623,6 +646,8 @@ class TorrentClient:
                 pass
         # Stream-friendly: fetch pieces in order so playback can start early.
         handle.set_flags(lt.torrent_flags.sequential_download)
+        if self.relay:
+            self.relay.request(infohash, handle)
 
         deadline = time.monotonic() + max(5.0, timeout)
         # Wait only for the first piece; the player streams the rest.
@@ -648,6 +673,11 @@ class TorrentClient:
         return path
 
     # -- streaming reads ----------------------------------------------------------
+
+    def resume_peers(self, infohash: str) -> None:
+        handle = self._handles.get(infohash.lower())
+        if self.relay and handle is not None and not handle.status().num_peers:
+            self.relay.request(infohash, handle)
 
     def has_torrent(self, infohash: str) -> bool:
         return str(infohash).lower() in self._handles

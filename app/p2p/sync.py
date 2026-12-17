@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .torrent_client import TorrentClient
 
-MANIFEST_FIELDS = ("infohash", "artist", "title", "album", "duration", "size", "filename")
+MANIFEST_FIELDS = ("infohash", "v1", "v2", "artist", "title", "album", "duration", "size", "filename")
 
 _HTTP_TIMEOUT = 15.0
 # Endpoints per track carried by the manifest; enough for direct dialing.
@@ -83,6 +83,8 @@ def _norm_record(rec: dict) -> dict | None:
         return None
     return {
         "infohash": infohash,
+        "v1": str(rec.get("v1") or ""),
+        "v2": str(rec.get("v2") or ""),
         "artist": str(rec.get("artist") or ""),
         "title": str(rec.get("title") or ""),
         "album": str(rec.get("album") or ""),
@@ -262,6 +264,7 @@ class P2PSync:
             records.append(
                 {
                     "infohash": ih,
+                    **self.client.hashes_for(ih),
                     "artist": artist or "",
                     "title": title or Path(path).stem,
                     "album": Path(path).parent.name or "",
@@ -285,7 +288,7 @@ class P2PSync:
             {
                 "peer_id": self.peer_id,
                 "port": self.client.listen_port,
-                "ip": self.announce_ip or None,
+                "ip": self.announce_ip,
                 "tracks": self._local_records,
             },
         )
