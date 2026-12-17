@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>reki — состояние P2P</title>
+<style>
+  :root {
+    --bg: #f4f6f8;
+    --card: #ffffff;
+    --text: #1c2733;
+    --muted: #6b7a89;
+    --accent: #2f6fed;
+    --ok: #1e9e5a;
+    --bad: #d64545;
+    --border: #e3e8ee;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    font-size: 15px;
+    line-height: 1.45;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px 48px; }
+  header.page {
+    display: flex; align-items: baseline; justify-content: space-between;
+    gap: 12px; margin-bottom: 20px; flex-wrap: wrap;
+  }
+  h1 { font-size: 22px; margin: 0; font-weight: 600; }
+  .updated { color: var(--muted); font-size: 12.5px; }
+  .grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 14px;
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 10px; padding: 16px 18px;
+  }
+  .card h2 {
+    margin: 0 0 10px; font-size: 13px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+  }
+  .row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; }
+  .row .k { color: var(--muted); }
+  .row .v { font-weight: 600; text-align: right; }
+  #tr-url, #bt-url { word-break: break-all; font-size: 12.5px; }
+  .big { font-size: 30px; font-weight: 700; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+         margin-right: 6px; vertical-align: baseline; }
+  .dot.on { background: var(--ok); }
+  .dot.off { background: var(--bad); }
+  ul.downloads { list-style: none; margin: 0; padding: 0; }
+  ul.downloads li { padding: 8px 0; border-top: 1px solid var(--border); }
+  ul.downloads li:first-child { border-top: none; }
+  .dname { font-weight: 600; margin-bottom: 4px; }
+  .dmeta { color: var(--muted); font-size: 13px; margin-bottom: 6px; }
+  .bar { height: 6px; background: #e9edf2; border-radius: 3px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+  .empty { color: var(--muted); }
+  .disabled-box {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 56px 24px; text-align: center; margin-top: 40px;
+  }
+  .disabled-box .big { color: var(--muted); }
+  .error-box {
+    background: #fff6f6; border: 1px solid #f2cfcf; color: #a33;
+    border-radius: 10px; padding: 12px 16px; margin-bottom: 14px;
+  }
+  footer { margin-top: 26px; color: var(--muted); font-size: 12.5px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="page">
+    <h1>Сеть reki — состояние P2P</h1>
+    <span class="updated" id="updated"></span>
+  </header>
+
+  <div class="error-box" id="error" hidden>Нет связи с сервером. Обновление возобновится автоматически.</div>
+
+  <div class="disabled-box" id="disabled" hidden>
+    <div class="big">P2P выключен</div>
+    <div class="sub">Этот узел работает в локальном режиме.</div>
+  </div>
+
+  <main id="content" hidden>
+    <div class="grid">
+      <section class="card" id="card-tracker">
+        <h2>Трекер</h2>
+        <div class="row"><span class="k">Статус</span><span class="v" id="tr-status"></span></div>
+        <div class="row"><span class="k">Адрес</span><span class="v" id="tr-url"></span></div>
+        <div class="row"><span class="k">Синхронизация</span><span class="v" id="tr-sync"></span></div>
+      </section>
+
+      <section class="card" id="card-bt">
+        <h2>BitTorrent-трекер</h2>
+        <div class="row"><span class="k">Announce</span><span class="v" id="bt-url"></span></div>
+        <div class="row"><span class="k">Внешний адрес</span><span class="v" id="bt-announce">—</span></div>
+        <div class="row"><span class="k">DHT-узлы</span><span class="v" id="bt-dht"></span></div>
+      </section>
+
+      <section class="card" id="card-catalog">
+        <h2>Каталог</h2>
+        <div class="big" id="cat-net">0</div>
+        <div class="sub">треков в сети</div>
+        <div class="row" style="margin-top:8px"><span class="k">локальных</span><span class="v" id="cat-local"></span></div>
+        <div class="row"><span class="k">узлов</span><span class="v" id="cat-nodes"></span></div>
+      </section>
+
+      <section class="card" id="card-seeding">
+        <h2>Раздача</h2>
+        <div class="big" id="seed-count">0</div>
+        <div class="sub">треков сидируется</div>
+      </section>
+
+      <section class="card" id="card-cache">
+        <h2>Кэш</h2>
+        <div class="big" id="cache-size">0</div>
+        <div class="sub">занято на диске</div>
+        <div class="row" style="margin-top:8px"><span class="k">файлов</span><span class="v" id="cache-files"></span></div>
+      </section>
+    </div>
+
+    <section class="card" id="card-downloads" style="margin-top:14px">
+      <h2>Скачивание</h2>
+      <div id="downloads"></div>
+    </section>
+  </main>
+
+  <footer>Обновление в реальном времени</footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var elError = document.getElementById("error");
+  var elDisabled = document.getElementById("disabled");
+  var elContent = document.getElementById("content");
+  var elUpdated = document.getElementById("updated");
+  var es = null;
+  var timer = null;
+
+  function formatBytes(n) {
+    if (!n || n <= 0) return "0 Б";
+    var units = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+    var i = 0;
+    var v = n;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    var s = (i === 0 ? v : v.toFixed(1));
+    return s + " " + units[i];
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function nowTime() {
+    return new Date().toLocaleTimeString("ru-RU");
+  }
+
+  function render(d) {
+    if (!d || typeof d !== "object") return;
+
+    if (!d.enabled) {
+      elContent.hidden = true;
+      elDisabled.hidden = false;
+      elError.hidden = true;
+      elUpdated.textContent = "";
+      return;
+    }
+
+    elDisabled.hidden = true;
+    elContent.hidden = false;
+
+    var tr = d.tracker || {};
+    var st = document.getElementById("tr-status");
+    st.innerHTML = '<span class="dot ' + (tr.connected ? "on" : "off") + '"></span>' +
+      (tr.connected ? "Подключено" : "Не подключено");
+    document.getElementById("tr-url").textContent = tr.url || "—";
+    document.getElementById("tr-sync").textContent = tr.last_sync ? String(tr.last_sync).replace("T", " ") : "—";
+
+    var bt = d.bt || {};
+    document.getElementById("bt-url").textContent = bt.tracker_url || "—";
+    document.getElementById("bt-announce").textContent = bt.announce_ip || "авто (по маршруту)";
+    document.getElementById("bt-dht").textContent = String(bt.dht_nodes || 0);
+
+    var cat = d.catalog || {};
+    document.getElementById("cat-net").textContent = String(cat.network_tracks || 0);
+    document.getElementById("cat-local").textContent = String(cat.local_tracks || 0);
+    document.getElementById("cat-nodes").textContent = String(cat.nodes || 0);
+
+    document.getElementById("seed-count").textContent = String((d.seeding && d.seeding.count) || 0);
+
+    var cache = d.cache || {};
+    document.getElementById("cache-size").textContent = formatBytes(cache.size_bytes || 0);
+    document.getElementById("cache-files").textContent = String(cache.files || 0);
+
+    var box = document.getElementById("downloads");
+    var list = Array.isArray(d.downloading) ? d.downloading : [];
+    if (!list.length) {
+      box.innerHTML = '<div class="empty">Нет активных загрузок</div>';
+    } else {
+      var html = "<ul class=\"downloads\">";
+      for (var i = 0; i < list.length; i++) {
+        var it = list[i] || {};
+        var p = Number(it.progress || 0);
+        if (!(p >= 0 && p <= 1)) p = 0;
+        var pct = Math.round(p * 100);
+        var speed = Number(it.speed_kbps || 0);
+        var peers = Number(it.num_peers || 0);
+        var known = Number(it.list_peers || 0);
+        var seeds = Number(it.list_seeds || 0);
+        var pieces = Number(it.num_pieces || 0);
+        html += "<li>" +
+          '<div class="dname">' + esc(it.title || "Трек из сети") + "</div>" +
+          '<div class="dmeta">' + pct + "% · " + speed + " КБ/с · состояние: " + esc(it.state || "?") +
+          " · пиры: " + peers + "/" + known + " · сиды: " + seeds +
+          (pieces ? " · кусков: " + pieces : "") + "</div>" +
+          '<div class="bar"><i style="width:' + pct + '%"></i></div>';
+        var sc = it.tracker_scrape || {};
+        if (sc.seeders != null) {
+          var scColor = Number(sc.seeders) > 0 ? "on" : "off";
+          html += '<div class="dmeta" style="margin-top:6px"><span class="dot ' + scColor + '"></span>' +
+            "трекер видит: сидов " + Number(sc.seeders || 0) +
+            " · личеров " + Number(sc.leechers || 0) + "</div>";
+        }
+        var trs = Array.isArray(it.trackers) ? it.trackers : [];
+        for (var j = 0; j < trs.length; j++) {
+          var t = trs[j] || {};
+          var ok = !!t.working;
+          var why = ok ? "работает" : (t.message || t.error || (Number(t.fails || 0) ? "ошибок: " + t.fails : "нет ответа"));
+          html += '<div class="dmeta" style="margin-top:6px"><span class="dot ' + (ok ? "on" : "off") + '"></span>' +
+            esc(t.url || "?") + " — " + esc(why) + "</div>";
+        }
+        html += "</li>";
+      }
+      html += "</ul>";
+      box.innerHTML = html;
+    }
+
+    elUpdated.textContent = "обновлено в " + nowTime();
+    elError.hidden = true;
+  }
+
+  function refresh() {
+    fetch("/api/p2p/status", { cache: "no-store" })
+      .then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then(function (d) {
+        elError.hidden = true;
+        render(d);
+      })
+      .catch(function () {
+        elError.hidden = false;
+      });
+  }
+
+  function startPolling() {
+    if (timer) return;
+    refresh();
+    timer = setInterval(refresh, 1000);
+  }
+
+  function closeStream() {
+    if (es) {
+      try { es.close(); } catch (e) {}
+      es = null;
+    }
+  }
+
+  function startStream() {
+    if (typeof EventSource === "undefined") { startPolling(); return; }
+    try {
+      es = new EventSource("/api/p2p/status/stream");
+    } catch (e) {
+      es = null;
+      startPolling();
+      return;
+    }
+    es.onmessage = function (ev) {
+      var d;
+      try { d = JSON.parse(ev.data); } catch (e) { return; }
+      elError.hidden = true;
+      render(d);
+    };
+    es.onerror = function () {
+      elError.hidden = false;
+      closeStream();
+      startPolling();
+    };
+  }
+
+  startStream();
+})();
+</script>
+</body>
+</html>
