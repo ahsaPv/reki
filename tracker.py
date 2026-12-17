@@ -19,8 +19,11 @@ Run:  uvicorn tracker:app --host 0.0.0.0 --port 9000
 
 from __future__ import annotations
 
+from collections import Counter
 import ipaddress
 import time
+from threading import RLock
+from functools import wraps
 import re
 from typing import Any
 
@@ -39,18 +42,34 @@ _tracks: dict[str, dict[str, Any]] = {}
 # endpoints of the nodes seeding each track (manifest pushes carry them).
 _peers: dict[str, dict[tuple[str, int], dict[str, Any]]] = {}
 
-# peer_id -> last_seen timestamp. Used ONLY to count live nodes.
-_nodes: dict[str, float] = {}
-
-# A node stays counted while it keeps re-announcing (nodes push their
-# manifest every sync interval). Peer endpoints share the same TTL.
-NODE_TTL_SECONDS = 600.0
-
-# Cap on endpoints returned per track: a handful is all a leecher needs.
 MAX_PEERS_PER_TRACK = 10
 
 
+_lock = RLock()
+_inventory = {}  # peer_id -> (lease expiry, hashes, endpoint)
+_last_seen = {}
+
+
+def locked(fn):
+    @wraps(fn)
+    def call(*args, **kwargs):
+        with _lock:
+            return fn(*args, **kwargs)
+    return call
+
+
+def _counts(now):
+    counts = Counter()
+    for peer, (expiry, hashes, _) in list(_inventory.items()):
+        if expiry <= now:
+            del _inventory[peer]
+        else:
+            counts.update(hashes)
+    return counts
+
+
 class ManifestIn(BaseModel):
+    interval: float = Field(default=295, ge=1, le=86400)
     peer_id: str
     tracks: list[dict[str, Any]] = Field(default_factory=list)
     # Torrent listen port of the pushing node and the public address other
@@ -103,7 +122,7 @@ def _prune_peers(now: float) -> None:
     stale: list[tuple[str, tuple[str, int]]] = []
     for ih, endpoints in _peers.items():
         for ep, meta in endpoints.items():
-            if now - float(meta.get("seen") or 0.0) > NODE_TTL_SECONDS:
+            if meta.get("expires", 0) <= now:
                 stale.append((ih, ep))
     for ih, ep in stale:
         bucket = _peers.get(ih)
@@ -117,7 +136,7 @@ def _live_peers(infohash: str, now: float) -> list[list[Any]]:
     bucket = _peers.get(infohash)
     if not bucket:
         return []
-    fresh = [(ep, m) for ep, m in bucket.items() if now - float(m.get("seen") or 0.0) <= NODE_TTL_SECONDS]
+    fresh = [(ep, m) for ep, m in bucket.items() if m.get("expires", 0) > now]
     fresh.sort(key=lambda item: -float(item[1].get("seen") or 0.0))
     return [[ip, port] for (ip, port), _m in fresh[:MAX_PEERS_PER_TRACK]]
 
@@ -128,10 +147,18 @@ def health():
 
 
 @app.post("/manifest")
+@locked
 def post_manifest(body: ManifestIn, request: Request):
-    _nodes[body.peer_id] = time.time()
     now = time.time()
     endpoint = _endpoint(body, request)
+    expires = now + 2 * body.interval + 10
+    hashes = set()
+    previous = _inventory.get(body.peer_id)
+    if previous and previous[2]:
+        for ih in previous[1]:
+            bucket = _peers.get(ih, {})
+            if bucket.get(previous[2], {}).get("peer_id") == body.peer_id:
+                bucket.pop(previous[2])
     added = 0
     for rec in body.tracks:
         norm = _normalize_record(rec)
@@ -139,15 +166,19 @@ def post_manifest(body: ManifestIn, request: Request):
             continue
         if norm["infohash"] not in _tracks:
             added += 1
+        hashes.add(norm["infohash"])
+        _last_seen[norm["infohash"]] = now
         _tracks[norm["infohash"]] = norm
         if endpoint is not None:
             bucket = _peers.setdefault(norm["infohash"], {})
-            bucket[endpoint] = {"peer_id": body.peer_id, "seen": now}
+            bucket[endpoint] = {"peer_id": body.peer_id, "seen": now, "expires": expires}
+    _inventory[body.peer_id] = (expires, hashes, endpoint)
     _prune_peers(now)
     return {"ok": True, "accepted": len(body.tracks), "new": added, "total": len(_tracks)}
 
 
 @app.get("/manifest")
+@locked
 def get_manifest():
     """Full merged network manifest, one flat list of track records.
 
@@ -158,8 +189,9 @@ def get_manifest():
     now = time.time()
     _prune_peers(now)
     out = []
+    counts = _counts(now)
     for rec in _tracks.values():
-        item = dict(rec)
+        item = dict(rec, sources=counts[rec["infohash"]], last_seen=_last_seen.get(rec["infohash"]))
         peers = _live_peers(rec["infohash"], now)
         if peers:
             item["peers"] = peers
@@ -168,6 +200,7 @@ def get_manifest():
 
 
 @app.get("/peers/{infohash}")
+@locked
 def get_peers(infohash: str):
     """Live seeder endpoints for one infohash (public addresses only)."""
     now = time.time()
@@ -176,7 +209,9 @@ def get_peers(infohash: str):
 
 
 @app.get("/nodes")
+@locked
 def get_nodes():
     """Number of live nodes (recent manifest pushes); no addresses stored."""
     now = time.time()
-    return {"count": sum(1 for seen in _nodes.values() if now - seen <= NODE_TTL_SECONDS)}
+    _counts(now)
+    return {"count": len(_inventory)}

@@ -159,6 +159,20 @@ async def web():
     assert api.userdata.get_playlist(1, "alice")["track_ids"] == [0, ih]
     assert api.userdata.get_playlist(1, "bob") is None
     assert api.userdata.list_playlists("bob") == []
+    from app.p2p.runtime import get_runtime
+    runtime = get_runtime()
+    with patch.object(api.settings, "storage_provider", "p2p"):
+        runtime.sync.last_sync = api.time.time()
+        record = {"infohash": ih, "title": "Song", "sources": 0, "last_seen": 100}
+        runtime.sync.store.replace_from_tracker([record], set())
+        assert (await call("/availability", [ih]))[1][ih]["state"] == "offline"
+        assert api.userdata.get_playlist(1, "alice")["track_ids"] == [0, ih]
+        assert ih in {t["id"] for t in (await call("/favorites"))[1]}
+        record["sources"] = 1
+        runtime.sync.store.replace_from_tracker([record], set())
+        assert (await call("/availability", [ih]))[1][ih]["state"] == "online"
+        runtime.sync.last_sync = None
+        assert (await call("/availability", [ih]))[1][ih]["state"] == "unknown"
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["web"]:

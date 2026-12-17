@@ -9,7 +9,7 @@ periodically pulls the merged network manifest into a
 from __future__ import annotations
 
 import asyncio
-import hashlib
+import uuid
 import json
 import os
 import sqlite3
@@ -26,12 +26,6 @@ MANIFEST_FIELDS = ("infohash", "v1", "v2", "artist", "title", "album", "duration
 _HTTP_TIMEOUT = 15.0
 # Endpoints per track carried by the manifest; enough for direct dialing.
 _MAX_PEERS_PER_TRACK = 10
-
-
-def make_peer_id(cache_dir: Path, port: int) -> str:
-    """Stable node id derived from the node's own data, not from the network."""
-    raw = f"{cache_dir}|{port}".encode("utf-8")
-    return "reki-" + hashlib.sha1(raw).hexdigest()[:12]
 
 
 def _norm_peers(raw) -> list[dict]:
@@ -97,6 +91,8 @@ def _norm_record(rec: dict) -> dict | None:
         # download can dial them directly, without a tracker announce
         # round-trip first.
         "peers": _norm_peers(rec.get("peers")),
+        "sources": rec.get("sources") if isinstance(rec.get("sources"), int) else None,
+        "last_seen": rec.get("last_seen") if isinstance(rec.get("last_seen"), (int, float)) else None,
     }
 
 
@@ -126,7 +122,9 @@ class NetworkTrackStore:
     def _save(self) -> None:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._path.write_text(json.dumps(list(self._tracks.values()), ensure_ascii=False), "utf-8")
+            tmp = self._path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(list(self._tracks.values()), ensure_ascii=False), "utf-8")
+            tmp.replace(self._path)
         except Exception:
             pass
 
@@ -135,13 +133,15 @@ class NetworkTrackStore:
         """Peer endpoints are ephemeral runtime data: exclude them when
         deciding whether the persisted index changed."""
         return {
-            ih: {k: v for k, v in rec.items() if k != "peers"}
+            ih: {k: v for k, v in rec.items() if k not in ("peers", "last_seen")}
             for ih, rec in tracks.items()
         }
 
     def replace_from_tracker(self, records: list[dict], own_infohashes: set[str]) -> bool:
         """Swap in the merged tracker manifest, skipping this node's own tracks."""
-        tracks: dict[str, dict] = {}
+        # Retain saved song metadata even after a tracker restart.
+        tracks = {ih: dict(rec, peers=[], sources=0) for ih, rec in self._tracks.items()
+                  if ih not in own_infohashes}
         for rec in records:
             norm = _norm_record(rec)
             if norm and norm["infohash"] not in own_infohashes:
@@ -187,7 +187,12 @@ class P2PSync:
         # Address other nodes should dial to reach this node's torrent port.
         # Empty = the tracker records the source IP it sees.
         self.announce_ip = (announce_ip or "").strip()
-        self.peer_id = make_peer_id(self.cache_dir, client.listen_port)
+        # Paths and ports are often identical on different home servers.
+        identity = self.data_dir / "p2p_node_id"
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        if not identity.exists():
+            identity.write_text(uuid.uuid4().hex, encoding="ascii")
+        self.peer_id = "reki-" + identity.read_text("ascii").strip()
 
         self.store = NetworkTrackStore(self.data_dir / "p2p_network_tracks.json")
         self.own_infohashes: set[str] = set()
@@ -195,6 +200,7 @@ class P2PSync:
         self.last_sync: float | None = None
 
         self._local_records: list[dict] = []
+        self._paths = {}
         self._torrent_dir = self.data_dir / "p2p_torrents"
         self._seed_cache_path = self.data_dir / "p2p_seeds.json"
         self._task: asyncio.Task | None = None
@@ -261,6 +267,7 @@ class P2PSync:
                 # One unreadable/broken file must not stop seeding the library.
                 continue
             seed_cache[path] = {"infohash": ih, "mtime": st.st_mtime, "size": st.st_size}
+            self._paths[ih] = path
             self.own_infohashes.add(ih)
             records.append(
                 {
@@ -288,9 +295,10 @@ class P2PSync:
             f"{self.tracker_url}/manifest",
             {
                 "peer_id": self.peer_id,
+                "interval": self.sync_interval,
                 "port": self.client.listen_port,
                 "ip": self.announce_ip,
-                "tracks": self._local_records,
+                "tracks": [r for r in self._local_records if os.path.isfile(self._paths[r["infohash"]])],
             },
         )
         return resp is not None
@@ -308,8 +316,9 @@ class P2PSync:
         data = _get_json(f"{self.tracker_url}/manifest")
         if data is None:
             return False
+        changed = self.store.replace_from_tracker(data, self.own_infohashes)
         self.last_sync = time.time()
-        return self.store.replace_from_tracker(data, self.own_infohashes)
+        return changed
 
     def other_peers(self, infohash: str | None = None) -> list[tuple[str, int]]:
         """Known (ip, port) endpoints of nodes seeding ``infohash``.
@@ -359,16 +368,16 @@ class P2PSync:
         loop = asyncio.get_running_loop()
         # Torrent creation reads/hashes every local file: run in a thread.
         await loop.run_in_executor(None, self.build_local_manifest)
-        self.push_manifest()
-        self.pull_manifest()
+        await asyncio.to_thread(self.push_manifest)
+        await asyncio.to_thread(self.pull_manifest)
         self._task = asyncio.create_task(self._run_forever())
 
     async def _run_forever(self) -> None:
         while not self._stopped:
             await asyncio.sleep(self.sync_interval)
             try:
-                self.push_manifest()
-                self.pull_manifest()
+                await asyncio.to_thread(self.push_manifest)
+                await asyncio.to_thread(self.pull_manifest)
             except Exception:
                 continue
 

@@ -57,6 +57,7 @@ class TorrentClient:
         timing_probe: TimingProbe | None = None,
     ):
         self._listen_port = int(listen_port)
+        self.last_routes = {}
         self.relay = None
         # Standard BitTorrent tracker announce URL; empty = announce only
         # via DHT/LSD (no tracker in metainfo or magnet links).
@@ -649,7 +650,8 @@ class TorrentClient:
         if self.relay:
             self.relay.request(infohash, handle)
 
-        deadline = time.monotonic() + max(5.0, timeout)
+        deadline = time.monotonic() + max(0.0, timeout)
+        retry = time.monotonic() + 8
         # Wait only for the first piece; the player streams the rest.
         while not handle.have_piece(0):
             err = str(handle.status().error or "")
@@ -657,8 +659,13 @@ class TorrentClient:
                 raise RuntimeError(f"torrent download failed for {infohash}: {err}")
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"torrent download timed out for {infohash}")
+            if time.monotonic() >= retry:
+                self.resume_peers(infohash, stalled=True)
+                self.attach_peers_to(infohash, peers or [])
+                retry = time.monotonic() + 8
             await asyncio.sleep(0.1)  # short poll: start playback as soon as possible
 
+        self.connection_type(infohash)
         torrent = handle.torrent_file()
         if torrent is None:
             raise RuntimeError(f"torrent metadata unavailable for {infohash}")
@@ -674,10 +681,35 @@ class TorrentClient:
 
     # -- streaming reads ----------------------------------------------------------
 
-    def resume_peers(self, infohash: str) -> None:
+    def connection_type(self, ih):
+        handle = self._handles.get(ih)
+        if not handle:
+            return None
+        try:
+            peers = [p for p in handle.get_peer_info() if p.total_download > 0]
+            if not peers:
+                return None
+            peer = max(peers, key=lambda p: (p.down_speed, p.total_download))
+            if self.relay and self.relay.bridges.get(ih) == peer.ip:
+                route = "Relay"
+            elif (peer.flags & getattr(lt.peer_info, "holepunched", 0)
+                  or (self.relay and self.relay.punch_targets.get(ih) == peer.ip)):
+                route = "Hole Punch"
+            else:
+                route = "Direct"
+            self.last_routes[ih] = route
+            return route
+        except RuntimeError:
+            return None
+
+    def resume_peers(self, infohash: str, *, stalled=False) -> None:
         handle = self._handles.get(infohash.lower())
-        if self.relay and handle is not None and not handle.status().num_peers:
-            self.relay.request(infohash, handle)
+        if self.relay and handle is not None:
+            status = handle.status()
+            if stalled and not status.download_payload_rate:
+                self.relay.request(infohash, handle, retry=True)
+            elif not status.num_peers:
+                self.relay.request(infohash, handle)
 
     def has_torrent(self, infohash: str) -> bool:
         return str(infohash).lower() in self._handles
@@ -758,7 +790,7 @@ class TorrentClient:
         except Exception:
             pass
 
-        deadline = time.monotonic() + max(5.0, timeout)
+        deadline = time.monotonic() + max(0.0, timeout)
         while True:
             try:
                 if all(handle.have_piece(p) for p in range(first, last + 1)):

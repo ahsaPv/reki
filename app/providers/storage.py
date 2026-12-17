@@ -450,16 +450,16 @@ class P2PStorageProvider(TrackStorageProvider):
     ``<infohash><ext>`` link at the cache root for serving).
     """
 
-    DOWNLOAD_TIMEOUT = 600.0
+    DOWNLOAD_TIMEOUT = 15.0
     # How long a single HTTP range read may wait for its pieces. A seek far
     # ahead can legitimately take a while, but it must not hang forever.
-    RANGE_TIMEOUT = 120.0
+    RANGE_TIMEOUT = 12.0
     # Cover reads only need the file head (ID3 tag / FLAC+MP4 headers carry
     # the artwork), so keep their waits much shorter than playback ones.
     # A cover read must never start a download: it only waits when the
     # torrent is already downloading because a playback request added it.
     COVER_HEAD_BYTES = 1024 * 1024
-    COVER_WAIT_TIMEOUT = 30.0
+    COVER_WAIT_TIMEOUT = 4.0
 
     def __init__(self, local: TrackStorageProvider, client, sync, cache, cache_dir):
         self._local = local
@@ -551,10 +551,12 @@ class P2PStorageProvider(TrackStorageProvider):
             if self._net_record(track_id) is None:
                 return None
             try:
-                path = await self._ensure_remote(track_id)
-            except Exception:
+                path = await asyncio.wait_for(self._ensure_remote(track_id), self.DOWNLOAD_TIMEOUT)
+                size = os.path.getsize(path)
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning("Cannot start %s (%s)", track_id, type(exc).__name__)
                 return None
-            size = os.path.getsize(path)
             if self._client is not None:
                 total = self._client.torrent_size(track_id)
                 if total:
@@ -660,9 +662,13 @@ class P2PStorageProvider(TrackStorageProvider):
                         track_id, 0, None, timeout=self.DOWNLOAD_TIMEOUT
                     )
                 else:
-                    ready = await self._client.wait_for_range(
-                        track_id, start, end, timeout=self.RANGE_TIMEOUT
-                    )
+                    ready = await self._client.wait_for_range(track_id, start, end, timeout=4)
+                    if not ready:
+                        self._spawn_bg(self._attach_live_peers(track_id))
+                        self._client.resume_peers(track_id, stalled=True)
+                        ready = await self._client.wait_for_range(
+                            track_id, start, end, timeout=self.RANGE_TIMEOUT - 4
+                        )
                 if not ready:
                     return None
             result = _read_file_range(str(path), start, end, size)

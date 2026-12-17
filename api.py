@@ -21,6 +21,7 @@ from mutagen import File as MutagenFile
 from app.config import settings
 from app.track_ids import parse_id, restore_id, store_id
 from app.web_auth import WebAuth
+from app.streaming import stream_bytes, unavailable
 from app.subsonic import userdata
 
 
@@ -356,7 +357,39 @@ async def track_lyrics(track_id: str, storage=Depends(get_storage)):
     return {"synced": bool(lyrics.synced), "lines": lyrics.lines}
 
 
-STREAM_CHUNK_SIZE = 256 * 1024
+@app.post("/availability")
+async def availability(ids: list[str | int] = Body(...)):
+    if len(ids) > 500:
+        raise HTTPException(422, "Maximum 500 tracks")
+    result = {}
+    local = []
+    for value in ids:
+        tid = web_id(value)
+        if isinstance(tid, int):
+            local.append(tid)
+            continue
+        if settings.storage_provider != "p2p":
+            continue
+        from app.p2p.runtime import get_runtime
+        rt = get_runtime()
+        rec = rt.sync.store.get(tid) or {}
+        fresh = time.time() - (rt.sync.last_sync or 0) < rt.sync.sync_interval * 2 + 15
+        sources = rec.get("sources") if fresh else None
+        cached = rt.client.is_complete(tid) and rt.cache.get(tid) is not None
+        route = None if cached else rt.client.connection_type(tid)
+        state = ("cached" if cached else "online" if sources or route else
+                 "offline" if sources == 0 else "unknown")
+        result[tid] = dict(state=state, sources=sources, last_seen=rec.get("last_seen"),
+                           route=route, last_route=rt.client.last_routes.get(tid))
+    if local:
+        def local_states():
+            with connect_db() as db:
+                marks = ",".join("?" for _ in local)
+                paths = dict(db.execute(f"SELECT id, path FROM tracks WHERE id IN ({marks})", local))
+            return {i: {"state": "local" if os.path.isfile(paths.get(i) or "") else "offline"}
+                    for i in local}
+        result.update(await asyncio.to_thread(local_states))
+    return result
 
 
 @app.get("/stream/{track_id}")
@@ -364,67 +397,10 @@ async def stream(track_id: str, request: Request, storage=Depends(get_storage)):
     tid = web_id(track_id)
     handle = await storage.get_file_path_or_stream(tid)
     if handle is None:
+        if isinstance(tid, str):
+            return unavailable()
         raise HTTPException(404, detail="file not found")
-    file_size = handle.size
-    media_type = handle.content_type or "audio/mpeg"
-
-    # Parse the Range header (if any) into an inclusive [start, end] window
-    # clamped to the file size. ``bytes=0-`` is a partial request whose end is
-    # the last byte — it must NOT wait for the whole download before the first
-    # byte is served, which is why the body is streamed chunk by chunk below.
-    start, end, partial = 0, file_size - 1, False
-    range_header = request.headers.get("range")
-    if range_header:
-        m = range_header.split("=")
-        if len(m) == 2 and m[0].lower() == "bytes":
-            try:
-                parts = m[1].split("-")
-                start = int(parts[0]) if parts[0] else 0
-                req_end = int(parts[1]) if len(parts) > 1 and parts[1] else None
-                partial = True
-                if start >= file_size:
-                    return Response(
-                        status_code=416,
-                        headers={"Content-Range": f"bytes */{file_size}"},
-                    )
-                end = file_size - 1 if req_end is None else min(req_end, file_size - 1)
-            except (ValueError, TypeError):
-                start, end, partial = 0, file_size - 1, False
-
-    # The first chunk is read before the headers go out: when even it cannot
-    # be served (e.g. the pieces never arrive), the old 416 semantics hold.
-    first_stop = min(start + STREAM_CHUNK_SIZE - 1, end)
-    first = await storage.read_file_range(tid, start, first_stop)
-    if first is None:
-        return Response(status_code=416)
-    first_data, _, first_rend = first
-
-    async def body_iter():
-        yield first_data
-        pos = first_rend + 1
-        while pos <= end:
-            stop = min(pos + STREAM_CHUNK_SIZE - 1, end)
-            chunk = await storage.read_file_range(tid, pos, stop)
-            if chunk is None:
-                break
-            data, _, rend = chunk
-            if not data:
-                break
-            pos = rend + 1
-            yield data
-
-    headers = {
-        "Accept-Ranges": "bytes",
-        "Content-Length": str(end - start + 1),
-    }
-    if partial:
-        headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
-        status = 206
-    else:
-        status = 200
-    return StreamingResponse(
-        body_iter(), status_code=status, media_type=media_type, headers=headers
-    )
+    return await stream_bytes(request, storage, tid, handle.size, handle.content_type or "audio/mpeg")
 
 
 @app.get("/recommend")

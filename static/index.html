@@ -159,6 +159,12 @@
   .hero-details p { font-size: 13px; color: var(--text-secondary); }
 
   /* Таблица треков */
+  .availability-bar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:0 24px 12px; font-size:13px; color:var(--text-secondary); }
+  .availability-bar label {cursor:pointer}
+  .availability-bar input {accent-color:var(--accent); vertical-align:middle}
+  .source-info {font-size:11px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .track-row.offline .track-col-info {opacity:.55}
+  .track-row.online .source-info {color:var(--accent)}
   .track-table-container { flex: 1; overflow-y: auto; padding: 0 24px 20px; }
   .track-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
   .track-table th { text-align: left; color: var(--text-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; padding: 10px 12px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg-surface); z-index: 2; }
@@ -383,6 +389,11 @@
       </div>
     </div>
 
+    <div class="availability-bar">
+      <label><input id="hide-offline" type="checkbox"> Скрывать недоступные</label>
+      <span id="hidden-count"></span>
+      <span id="playback-message" role="status"></span>
+    </div>
     <!-- Таблица треков -->
     <div class="track-table-container">
       <table class="track-table">
@@ -404,6 +415,7 @@
   <!-- Правая панель: Сейчас играет и AI Рекомендации -->
   <aside class="right-panel">
     <div class="panel-header">Сейчас играет</div>
+    <div class="source-info" id="current-route"></div>
     <div class="np-cover">
       <img id="np-cover-art" class="np-cover-art" src="/static/default-cover.svg" alt="" onerror="this.onerror=null;this.src='/static/default-cover.svg';">
     </div>
@@ -715,9 +727,76 @@ async function loadHistory() {
 }
 
 // Таблица треков
+const availability = new Map();
+const hideOffline = document.getElementById("hide-offline");
+const message = document.getElementById("playback-message");
+hideOffline.checked = localStorage.getItem("reki.hideOffline") === "1";
+hideOffline.onchange = () => {
+  localStorage.setItem("reki.hideOffline", hideOffline.checked ? "1" : "0");
+  paintSources();
+};
+
+function offline(track) {
+  return availability.get(String(track.id))?.state === "offline";
+}
+
+function sourceLabel(info) {
+  if (!info) return "";
+  const parts = [{local:"На устройстве", cached:"В кэше", online:"В сети",
+                  unknown:"Статус неизвестен", offline:"Недоступен"}[info.state]];
+  if (info.sources != null) parts.push("Источников " + info.sources);
+  if (info.last_seen) parts.push("Последнее объявление " + new Date(info.last_seen * 1000).toLocaleString("ru-RU"));
+  return parts.join(" · ");
+}
+
+function paintSources() {
+  let hidden = 0;
+  document.querySelectorAll("#track-table-body .track-row").forEach(row => {
+    const info = availability.get(row.dataset.id);
+    row.classList.toggle("offline", info?.state === "offline");
+    row.classList.toggle("online", info?.state === "online");
+    row.hidden = hideOffline.checked && info?.state === "offline";
+    if (row.hidden) hidden++;
+    const label = row.querySelector(".source-info");
+    label.textContent = info?.state === "local" ? "" : sourceLabel(info);
+    label.title = label.textContent;
+  });
+  document.getElementById("hidden-count").textContent = hidden ? "Скрыто " + hidden : "";
+  const info = currentTrack && availability.get(String(currentTrack.id));
+  const route = document.getElementById("current-route");
+  route.textContent = info?.route || (info?.last_route ? "Последняя передача · " + info.last_route : sourceLabel(info));
+  route.title = sourceLabel(info);
+}
+
+let refreshing = false, refreshAgain = false;
+async function refreshSources() {
+  if (refreshing) { refreshAgain = true; return; }
+  refreshing = true;
+  const ids = [...new Set([currentTrack, ...playbackQueue.slice(0, 5), ...currentTrackList]
+    .filter(Boolean).map(track => track.id))];
+  try {
+    for (let i = 0; i < ids.length; i += 500) {
+      const response = await fetch("/availability", {method:"POST",
+        headers:{"Content-Type":"application/json"}, body:JSON.stringify(ids.slice(i, i+500)),
+        signal:AbortSignal.timeout(6000)});
+      if (!response.ok) throw Error(response.status);
+      for (const [id, info] of Object.entries(await response.json())) availability.set(id, info);
+    }
+  } catch {
+    ids.forEach(id => availability.delete(String(id)));
+  } finally {
+    refreshing = false;
+    paintSources();
+    if (refreshAgain) { refreshAgain = false; refreshSources(); }
+  }
+}
+setInterval(() => { if (!document.hidden) refreshSources(); }, 10000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshSources(); });
+
 function renderTrackTable(tracks) {
   const tbody = document.getElementById("track-table-body");
   tbody.innerHTML = "";
+  document.getElementById("hidden-count").textContent = "";
   if (!tracks || tracks.length === 0) {
     tbody.innerHTML = `<tr><td colspan="4"><div class="empty-state">Треки не найдены</div></td></tr>`;
     return;
@@ -747,6 +826,7 @@ function renderTrackTable(tracks) {
           <div class="track-col-text">
             <div class="track-col-title">${htmlEscape(track.title || "(без названия)")}</div>
             <div class="track-col-artist">${renderArtistLink(track)}</div>
+            <div class="source-info"></div>
           </div>
         </div>
       </td>
@@ -790,6 +870,8 @@ function renderTrackTable(tracks) {
 
     tbody.appendChild(tr);
   });
+  paintSources();
+  refreshSources();
 }
 
 
@@ -922,10 +1004,27 @@ async function restoreNowPlaying() {
   }
 }
 
+let retryCount = 0, wantsPlayback = false, prefetched = null, resumePosition = 0;
+let bufferingTimer;
+function watchBuffer() {
+  clearTimeout(bufferingTimer);
+  bufferingTimer = setTimeout(() => {
+    if (wantsPlayback && !audio.paused && audio.readyState < 3) recoverAudio();
+  }, 18000);
+}
+audio.addEventListener("waiting", watchBuffer);
+audio.addEventListener("pause", () => clearTimeout(bufferingTimer));
 function playTrack(track) {
+  retryCount = 0;
+  wantsPlayback = true;
+  resumePosition = 0;
+  prefetched = null;
+  message.textContent = "";
   currentTrack = track;
   audio.src = `${API}/stream/${track.id}`;
-  audio.play();
+  watchBuffer();
+  audio.play().catch(() => {});
+  refreshSources();
 
   updateNowPlayingUI(track);
   updateLikeButtonsUI();
@@ -946,6 +1045,8 @@ function playTrack(track) {
 }
 
 function playNextInQueue() {
+  while (playbackQueue.length && offline(playbackQueue[0])) playbackQueue.shift();
+  if (!playbackQueue.length) updateQueueUI();
   if (playbackQueue.length > 0) {
     if (currentTrack) playbackHistory.push(currentTrack);
     const nextTrack = playbackQueue.shift();
@@ -1028,7 +1129,9 @@ async function fetchRadioRecommendations() {
 
 function togglePlayPause() {
   if (!currentTrack) return;
-  audio.paused ? audio.play() : audio.pause();
+  if (audio.error) return playTrack(currentTrack);
+  wantsPlayback = audio.paused;
+  audio.paused ? audio.play().catch(() => {}) : audio.pause();
 }
 
 // Лайки
@@ -1251,11 +1354,44 @@ function updateLyricsHighlight(timeMs) {
 }
 
 // Слушатели аудиоплеера
+audio.addEventListener("error", () => { if (audio.error) recoverAudio(); });
+function recoverAudio() {
+  clearTimeout(bufferingTimer);
+  if (!currentTrack || !wantsPlayback) return;
+  const track = currentTrack;
+  if (retryCount++ === 0 && !offline(track) && resumePosition > 0) {
+    message.textContent = "Восстанавливаем воспроизведение…";
+    const offset = resumePosition;
+    audio.src = API + "/stream/" + track.id;
+    audio.currentTime = offset;
+    audio.play().catch(() => {});
+    return;
+  }
+  wantsPlayback = false;
+  audio.pause();
+  message.textContent = "Трек недоступен. Попробуйте позже.";
+  if (playbackQueue.some(item => !offline(item))) playNextInQueue();
+}
+audio.addEventListener("playing", () => {
+  clearTimeout(bufferingTimer);
+  message.textContent = "";
+  refreshSources();
+});
 audio.addEventListener("play", updatePlayingStateUI);
 audio.addEventListener("pause", updatePlayingStateUI);
 audio.addEventListener("ended", playNextInQueue);
 
 audio.addEventListener("timeupdate", () => {
+  if (audio.currentTime > 0) resumePosition = audio.currentTime;
+  if (!audio.paused && audio.duration && audio.duration - audio.currentTime < 20) {
+    const next = playbackQueue.find(item => !offline(item));
+    if (next && prefetched !== next.id && next.id !== currentTrack?.id) {
+      prefetched = next.id;
+      fetch(API + "/stream/" + next.id, {headers:{Range:"bytes=0-131071"},
+        signal:AbortSignal.timeout(18000)}).then(r => r.status === 206 ? r.arrayBuffer() : r.body?.cancel())
+        .catch(() => {});
+    }
+  }
   if (!isSeeking && audio.duration) {
     const pos = (audio.currentTime / audio.duration) * 100;
     document.getElementById("progress-slider").value = pos;

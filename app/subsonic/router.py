@@ -943,6 +943,9 @@ async def stream(
 
     handle = await storage.get_file_path_or_stream(track_id)
     if handle is None:
+        if isinstance(track_id, str):
+            from ..streaming import unavailable
+            return unavailable()
         # Still unavailable after the provider had its chance to fetch it
         # (P2P download). Report the same error as before.
         raise SubsonicError(ERR_NOT_FOUND, "File not found")
@@ -965,40 +968,8 @@ async def _file_stream(
 ) -> Response:
     if not file_size or file_size <= 0:
         file_size = _full_size(path)
-    range_header = request.headers.get("range")
-
-    if range_header:
-        m = range_header.split("=")
-        if len(m) == 2 and m[0].lower() == "bytes":
-            try:
-                parts = m[1].split("-")
-                start = int(parts[0]) if parts[0] else 0
-                end = int(parts[1]) if len(parts) > 1 and parts[1] else None
-                if start >= file_size:
-                    return Response(status_code=416)
-                data, rstart, rend = await storage.read_file_range(track_id, start, end)
-                if data is None:
-                    return Response(status_code=416)
-                headers = {
-                    "Accept-Ranges": "bytes",
-                    "Content-Range": f"bytes {rstart}-{rend}/{file_size}",
-                    "Content-Length": str(len(data)),
-                }
-                return Response(
-                    content=data,
-                    status_code=206,
-                    media_type=media_type,
-                    headers=headers,
-                )
-            except (ValueError, TypeError):
-                pass
-
-    data, _, _ = (await storage.read_file_range(track_id, None, None)) or (b"", 0, 0)
-    return Response(
-        content=data,
-        media_type=media_type,
-        headers={"Accept-Ranges": "bytes", "Content-Length": str(len(data) or file_size)},
-    )
+    from ..streaming import stream_bytes
+    return await stream_bytes(request, storage, track_id, file_size, media_type)
 
 
 def _full_size(path: str) -> int:

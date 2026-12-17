@@ -11,6 +11,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 router = APIRouter()
 _sources = {}
 _pending = {}
+_last_source = {}
 _LIMIT = 32
 
 
@@ -56,6 +57,7 @@ async def source(ws: WebSocket):
             group.discard(ws)
             if not group:
                 del _sources[ih]
+                _last_source.pop(ih, None)
         with suppress(RuntimeError, OSError, WebSocketDisconnect):
             await ws.close()
 
@@ -96,7 +98,9 @@ async def download(ws: WebSocket, ih: str, port: int):
     tasks = []
     try:
         # Never take the reverse address from a client-supplied request body.
-        peer = secrets.choice(tuple(group))
+        candidates = group - {_last_source.get(ih)}
+        peer = secrets.choice(tuple(candidates or group))
+        _last_source[ih] = peer
         host = _public_host(ws)
         peer_host = _public_host(peer)
         peer_port = int(peer.query_params.get("utp", "0"))
