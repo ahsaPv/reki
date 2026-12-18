@@ -719,6 +719,8 @@ async def _build_p2p_status() -> dict[str, Any]:
             "dht_nodes": int(bt_debug.get("dht_nodes", 0) or 0),
             "dht_routes4": bt_debug.get("dht_routes4", 0),
             "dht_routes6": bt_debug.get("dht_routes6", 0),
+            "dht_retries": bt_debug.get("dht_retries", 0),
+            "dht_restarts": bt_debug.get("dht_restarts", 0),
         }
 
         snapshots = _torrent_snapshots(client)

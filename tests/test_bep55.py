@@ -5,6 +5,7 @@ import socket
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -73,6 +74,30 @@ class NativePunchTests(unittest.IsolatedAsyncioTestCase):
         for reader, target in [(r1, b), (r2, a)]:
             data = await asyncio.wait_for(extension(reader, 77), 4)
             self.assertEqual(data[:8], b"\x01" + target)
+
+    async def test_dht_restart_preserves_active_transfer(self):
+        seed, player = self.node(), self.node()
+        player._session.apply_settings({"dht_bootstrap_nodes": "", "enable_dht": True})
+        original = os.urandom(3 * 1024 * 1024)
+        self.file.write_bytes(original)
+        ih = seed.seed(str(self.file))
+        seed._handles[ih].set_upload_limit(512 * 1024)
+        path = await player.download(
+            ih, str(self.root / "download"), timeout=12, record=seed.hashes_for(ih),
+            peers=[("127.0.0.1", seed.session_port())])
+        handle = player._handles[ih]
+        self.assertFalse(player.is_complete(ih))
+        port = player.session_port()
+        cache = player.routing
+        cache.next_retry = cache.next_check = cache.next_restart = 0
+        with patch("app.p2p.dht.ROUTERS", ()):
+            cache.maintain(player._session)
+        self.assertEqual(cache.restarts, 1)
+        self.assertTrue(await player.wait_for_range(ih, 0, None, timeout=15))
+        self.assertEqual(player.session_port(), port)
+        self.assertTrue(handle.is_valid())
+        self.assertTrue(player._session.is_dht_running())
+        self.assertEqual(path.read_bytes(), original)
 
     async def test_seed_loss_mid_download(self):
         # Isolate scheduling from discovery. Both local peers are submitted

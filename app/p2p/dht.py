@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+import warnings
 
 import libtorrent as lt
 
@@ -44,8 +45,16 @@ def snapshot(session):
 class RoutingCache:
     def __init__(self, path):
         self.path = Path(path) if path else None
-        self.next_check = time.monotonic() + 30
-        self.backoff = 30
+        self.reset()
+
+    def reset(self):
+        now = time.monotonic()
+        self.next_check = self.next_retry = now + 10
+        self.next_restart = now + 60
+        self.next_save = now + 30
+        self.backoff = 15
+        self.restarts = self.retries = 0
+        self._cursor = 0
         self.counts = (0, 0)
 
     def load(self):
@@ -64,6 +73,12 @@ class RoutingCache:
     def save(self, state):
         if not self.path or not state:
             return
+        # A partial startup snapshot must not evict the last usable table.
+        # Leave its timestamp intact so stale contacts still expire.
+        if len(state.get(b"nodes", [])) < 8:
+            previous = self.load()
+            if len(previous.get(b"nodes", [])) >= 8:
+                return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         out = tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False)
         tmp = Path(out.name)
@@ -78,17 +93,49 @@ class RoutingCache:
         now = time.monotonic()
         if not closing and now < self.next_check:
             return
-        self.next_check = now + 300
+        self.next_check = now + 10
         try:
             state = snapshot(session)
             self.counts = (len(state.get(b"nodes", [])), len(state.get(b"nodes6", [])))
-            if self.counts[0] >= 8:
-                self.backoff = 30
-            elif not closing:
-                for router in ROUTERS:
-                    session.add_dht_node(router)
-                self.backoff = min(300, self.backoff * 2)
-                self.next_check = now + self.backoff
-            self.save(state)
+            if not closing:
+                self._recover(session, now)
+            if closing or now >= self.next_save:
+                self.next_save = now + 120
+                self.save(state)
         except Exception:
             log.exception("DHT maintenance failed")
+
+    def _recover(self, session, now):
+        if self.counts[0] >= 8:
+            self.backoff = 15
+            self.next_retry = now + 10
+            self.next_restart = now + 60
+            return
+        if now < self.next_retry:
+            return
+        self.next_retry = now + self.backoff
+        self.backoff = min(60, self.backoff * 2)
+        if session.get_settings().get("enable_dht") is False:
+            return
+        if not any(self.counts) and now >= self.next_restart:
+            # The cache excludes non-public addresses. Don't tear down a
+            # working private or IPv6 DHT just because its export is empty.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                live = session.status().dht_nodes
+            if live == 0:
+                self.next_restart = now + 180
+                session.apply_settings({"enable_dht": False})
+                session.apply_settings({"enable_dht": True})
+                self.restarts += 1
+                log.info("Restarted empty DHT inside the existing BitTorrent session")
+        # Reuse known contacts even if DNS is temporarily unavailable.
+        for values in self.load().values():
+            offset = self._cursor % len(values)
+            for raw in (values[offset:] + values[:offset])[:8]:
+                session.add_dht_node((str(ipaddress.ip_address(raw[:-2])),
+                                      int.from_bytes(raw[-2:], "big")))
+        self._cursor += 8
+        for router in ROUTERS:
+            session.add_dht_node(router)
+        self.retries += 1

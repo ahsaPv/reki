@@ -60,6 +60,7 @@ class TorrentClient:
         dht_cache: Path | None = None,
     ):
         self.routing = RoutingCache(dht_cache)
+        self._dht_retry_at: dict[str, float] = {}
         self._listen_port = int(listen_port)
         self.last_routes = {}
         self.relay = None
@@ -310,6 +311,7 @@ class TorrentClient:
         if listen_ip:
             self.resolved_listen_interface = listen_ip
         session_settings.update(self._announce_settings())
+        self.routing.reset()
         routes = self.routing.load()
         if routes:
             params = lt.read_session_params({b"dht state": routes})
@@ -329,6 +331,7 @@ class TorrentClient:
         session = self._session
         self._session = None
         self._handles.clear()
+        self._dht_retry_at.clear()
         self.cover_handles.clear()
         if self._pump_stop is not None:
             self._pump_stop.set()
@@ -432,6 +435,8 @@ class TorrentClient:
             return {}
         out: dict[str, Any] = {}
         out["dht_routes4"], out["dht_routes6"] = self.routing.counts
+        out["dht_retries"] = self.routing.retries
+        out["dht_restarts"] = self.routing.restarts
         try:
             ss = self._session.status()
             out["dht_nodes"] = int(getattr(ss, "dht_nodes", 0) or 0)
@@ -724,11 +729,24 @@ class TorrentClient:
             return None
 
     def resume_peers(self, infohash: str, *, stalled=False) -> None:
-        handle = self._handles.get(infohash.lower())
-        if self.relay and handle is not None:
-            status = handle.status()
-            if not status.num_peers or (stalled and not status.download_payload_rate):
-                self.relay.request(infohash)
+        key = infohash.lower()
+        handle = self._handles.get(key)
+        if handle is None or not (stalled or self.relay):
+            return
+        status = handle.status()
+        if status.num_peers and not (stalled and not status.download_payload_rate):
+            return
+        # A first announce may have run before DHT bootstrap completed.
+        # Retry just the requested torrent, coalescing concurrent range reads.
+        now = time.monotonic()
+        if stalled and now >= self._dht_retry_at.get(key, 0):
+            try:
+                handle.force_dht_announce()
+                self._dht_retry_at[key] = now + 30
+            except RuntimeError:
+                pass  # The handle may have been removed during playback.
+        if self.relay:
+            self.relay.request(infohash)
 
     def has_torrent(self, infohash: str) -> bool:
         return str(infohash).lower() in self._handles
