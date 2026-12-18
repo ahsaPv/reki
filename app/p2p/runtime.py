@@ -26,6 +26,7 @@ class P2PRuntime:
             listen_on_uplink=settings.p2p_listen_on_uplink,
             outgoing_utp=settings.p2p_outgoing_utp,
             timing_probe=self.timing,
+            dht_cache=settings.data_dir / "dht.routes",
         )
         self.client.relay = Relay(self.client, settings.tracker_url)
         self.cache = CacheIndex(settings.p2p_cache_dir)

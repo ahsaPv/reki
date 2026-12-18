@@ -717,6 +717,8 @@ async def _build_p2p_status() -> dict[str, Any]:
             "tracker_url": str(getattr(client, "bt_tracker", "") or ""),
             "announce_ip": str(getattr(client, "announce_ip", "") or ""),
             "dht_nodes": int(bt_debug.get("dht_nodes", 0) or 0),
+            "dht_routes4": bt_debug.get("dht_routes4", 0),
+            "dht_routes6": bt_debug.get("dht_routes6", 0),
         }
 
         snapshots = _torrent_snapshots(client)

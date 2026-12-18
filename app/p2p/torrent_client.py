@@ -37,6 +37,7 @@ import libtorrent as lt
 
 from .timing import TimingProbe
 from .ports import automatic_port
+from .dht import ROUTERS, RoutingCache
 
 # Fixed piece size: deterministic torrent creation for identical files.
 PIECE_SIZE = 262144
@@ -56,7 +57,9 @@ class TorrentClient:
         listen_on_uplink: bool = True,
         outgoing_utp: bool = True,
         timing_probe: TimingProbe | None = None,
+        dht_cache: Path | None = None,
     ):
+        self.routing = RoutingCache(dht_cache)
         self._listen_port = int(listen_port)
         self.last_routes = {}
         self.relay = None
@@ -140,12 +143,12 @@ class TorrentClient:
         if raw:
             return raw
         host = urlparse(self.bt_tracker).hostname if self.bt_tracker else ""
-        if not host:
+        detectors = [self._default_route_interface]
+        if host:
+            detectors.append(self._udp_connect_interface)
+        elif not self.listen_on_uplink:
             return ""
-        for detector in (
-            self._default_route_interface,
-            self._udp_connect_interface,
-        ):
+        for detector in detectors:
             try:
                 iface = detector(host)
             except Exception:
@@ -245,6 +248,9 @@ class TorrentClient:
                     break
                 continue
             probe = self._probe
+            session = self._session
+            if session is not None:
+                self.routing.maintain(session)
             if probe is not None:
                 for alert in alerts:
                     try:
@@ -275,6 +281,7 @@ class TorrentClient:
             # announce from every adapter and stall on the dead ones.
             "listen_interfaces": f"{listen_ip or '0.0.0.0'}:{port}",
             "enable_dht": True,
+            "dht_bootstrap_nodes": ",".join(f"{host}:{number}" for host, number in ROUTERS),
             "enable_lsd": True,
             "enable_upnp": True,
             "enable_natpmp": True,
@@ -303,7 +310,13 @@ class TorrentClient:
         if listen_ip:
             self.resolved_listen_interface = listen_ip
         session_settings.update(self._announce_settings())
-        self._session = lt.session(session_settings)
+        routes = self.routing.load()
+        if routes:
+            params = lt.read_session_params({b"dht state": routes})
+            params.settings = session_settings
+            self._session = lt.session(params)
+        else:
+            self._session = lt.session(session_settings)
         # One session for the whole process life: downloads are added via
         # add_torrent()/remove_torrent(), never by recreating the session.
         self._pump_stop = threading.Event()
@@ -323,6 +336,8 @@ class TorrentClient:
             self._pump_thread.join(timeout=1.0)
             self._pump_thread = None
         if session is not None:
+            if self.routing.path:
+                self.routing.maintain(session, closing=True)
             session.pause()
 
     def hashes_for(self, ih: str) -> dict:
@@ -416,6 +431,7 @@ class TorrentClient:
         if self._session is None:
             return {}
         out: dict[str, Any] = {}
+        out["dht_routes4"], out["dht_routes6"] = self.routing.counts
         try:
             ss = self._session.status()
             out["dht_nodes"] = int(getattr(ss, "dht_nodes", 0) or 0)
