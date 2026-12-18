@@ -5,8 +5,6 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-import numpy as np
-
 from ..config import settings
 from ..models.track import TrackMetadata
 
@@ -27,13 +25,13 @@ class LocalEmbeddingSimilarityProvider(SimilarityProvider):
         self._embeddings_path = embeddings_path or settings.embeddings_path
         self._ids_path = ids_path or settings.ids_path
         self._ids: list[int] | None = None
-        self._emb: np.ndarray | None = None
-        self._ids_norm: np.ndarray | None = None
+        self._emb = None
 
     def _load(self) -> bool:
         if self._emb is not None:
             return True
         try:
+            import numpy as np
             ids = np.load(self._ids_path)
             emb = np.load(self._embeddings_path)
             if len(ids) != len(emb):

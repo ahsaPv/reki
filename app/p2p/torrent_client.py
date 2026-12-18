@@ -36,6 +36,7 @@ from urllib.parse import urlparse
 import libtorrent as lt
 
 from .timing import TimingProbe
+from .ports import automatic_port
 
 # Fixed piece size: deterministic torrent creation for identical files.
 PIECE_SIZE = 262144
@@ -88,6 +89,7 @@ class TorrentClient:
         self._probe = timing_probe
         self._session: lt.session | None = None
         self._handles: dict[str, lt.torrent_handle] = {}
+        self.cover_handles = {}
         self._pump_stop: threading.Event | None = None
         self._pump_thread: threading.Thread | None = None
 
@@ -266,11 +268,12 @@ class TorrentClient:
         listen_ip = ""
         if self.listen_on_uplink and iface:
             listen_ip = iface
+        port = self._listen_port or automatic_port(listen_ip)
         session_settings: dict[str, Any] = {
             # A specific uplink (when detected) keeps the announce endpoint
             # list to one working interface; 0.0.0.0 makes libtorrent
             # announce from every adapter and stall on the dead ones.
-            "listen_interfaces": f"{listen_ip or '0.0.0.0'}:{self._listen_port}",
+            "listen_interfaces": f"{listen_ip or '0.0.0.0'}:{port}",
             "enable_dht": True,
             "enable_lsd": True,
             "enable_upnp": True,
@@ -313,6 +316,7 @@ class TorrentClient:
         session = self._session
         self._session = None
         self._handles.clear()
+        self.cover_handles.clear()
         if self._pump_stop is not None:
             self._pump_stop.set()
         if self._pump_thread is not None:
@@ -394,7 +398,8 @@ class TorrentClient:
         """
         if self._session is None or not peers:
             return 0
-        handle = self._handles.get(str(infohash).lower())
+        key = str(infohash).lower()
+        handle = self._handles.get(key) or self.cover_handles.get(key)
         if handle is None:
             return 0
         attached = 0

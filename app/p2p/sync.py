@@ -14,6 +14,7 @@ import json
 import os
 import sqlite3
 import time
+from ..cover_id import valid_cover
 import re
 import urllib.parse
 import urllib.request
@@ -78,6 +79,7 @@ def _norm_record(rec: dict) -> dict | None:
         return None
     return {
         "infohash": infohash,
+        "cover": valid_cover(rec.get("cover")),
         "v1": str(rec.get("v1") or ""),
         "v2": str(rec.get("v2") or ""),
         "artist": str(rec.get("artist") or ""),
@@ -201,6 +203,9 @@ class P2PSync:
 
         self._local_records: list[dict] = []
         self._paths = {}
+        from .covers import Covers
+        self.covers = Covers(client, self.data_dir / "p2p_covers")
+        self._cover_task = None
         self._torrent_dir = self.data_dir / "p2p_torrents"
         self._seed_cache_path = self.data_dir / "p2p_seeds.json"
         self._task: asyncio.Task | None = None
@@ -371,6 +376,7 @@ class P2PSync:
         await asyncio.to_thread(self.push_manifest)
         await asyncio.to_thread(self.pull_manifest)
         self._task = asyncio.create_task(self._run_forever())
+        self._cover_task = asyncio.create_task(self.covers.publish(self._local_records, self._paths))
 
     async def _run_forever(self) -> None:
         while not self._stopped:
@@ -383,6 +389,9 @@ class P2PSync:
 
     async def stop(self) -> None:
         self._stopped = True
+        if self._cover_task:
+            self._cover_task.cancel()
+            await asyncio.gather(self._cover_task, return_exceptions=True)
         if self._task is not None:
             self._task.cancel()
             self._task = None

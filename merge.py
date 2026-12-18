@@ -16,13 +16,14 @@ from tempfile import TemporaryDirectory
 from app.library_index import fingerprints, known_tracks, mapping, verify_chunk
 from pathlib import Path
 
-import numpy as np
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--manifest", required=True)
-    ap.add_argument("--chunks", nargs="+", required=True)
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--chunks", nargs="+")
+    mode.add_argument("--lite", action="store_true", help="Build just the SQLite catalog")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--allow-legacy-chunks", action="store_true",
                     help="Разрешить вручную проверенные старые чанки без отпечатков")
@@ -33,25 +34,29 @@ def main():
     if not rows or len(expected) != len(rows):
         ap.error("Пустой манифест или повторяющиеся ID")
 
-    all_ids, all_embeddings = [], []
-    for chunk_path in args.chunks:
-        with np.load(chunk_path) as data:
-            verify_chunk(data, expected, args.allow_legacy_chunks)
-            all_ids.append(data["ids"])
-            all_embeddings.append(data["embeddings"])
+    if args.lite:
+        ids = id_set = set()
+    else:
+        import numpy as np
+        all_ids, all_embeddings = [], []
+        for chunk_path in args.chunks:
+            with np.load(chunk_path) as data:
+                verify_chunk(data, expected, args.allow_legacy_chunks)
+                all_ids.append(data["ids"])
+                all_embeddings.append(data["embeddings"])
 
-    ids = np.concatenate(all_ids)
-    embeddings = np.concatenate(all_embeddings)
+        ids = np.concatenate(all_ids)
+        embeddings = np.concatenate(all_embeddings)
 
-    order = np.argsort(ids)
-    ids = ids[order]
-    embeddings = embeddings[order]
+        order = np.argsort(ids)
+        ids = ids[order]
+        embeddings = embeddings[order]
 
-    id_set = set(ids.tolist())
-    if not len(ids) or len(ids) != len(id_set):
-        ap.error("Пустой индекс или дубли ID в чанках")
-    if not np.isfinite(embeddings).all() or not (np.linalg.norm(embeddings, axis=1) > 0).all():
-        ap.error("Некорректные эмбеддинги")
+        id_set = set(ids.tolist())
+        if not len(ids) or len(ids) != len(id_set):
+            ap.error("Пустой индекс или дубли ID в чанках")
+        if not np.isfinite(embeddings).all() or not (np.linalg.norm(embeddings, axis=1) > 0).all():
+            ap.error("Некорректные эмбеддинги")
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -59,8 +64,11 @@ def main():
                 int(int(r["id"]) in id_set)) for r in rows]
     with TemporaryDirectory(dir=out_dir) as stage:
         tmp = Path(stage)
-        np.save(tmp / "embeddings.npy", embeddings)
-        np.save(tmp / "ids.npy", ids)
+        publish_files = []
+        if not args.lite:
+            publish_files = ["embeddings.npy", "ids.npy"]
+            np.save(tmp / "embeddings.npy", embeddings)
+            np.save(tmp / "ids.npy", ids)
         conn = sqlite3.connect(out_dir / "tracks.db")
         replaced = []
         try:
@@ -76,7 +84,7 @@ def main():
             conn.execute("DELETE FROM tracks")
             conn.executemany("""INSERT INTO tracks (id, path, artist, title, duration, has_embedding)
                                 VALUES (?, ?, ?, ?, ?, ?)""", records)
-            for name in ("embeddings.npy", "ids.npy"):
+            for name in publish_files:
                 dest = out_dir / name
                 backup = tmp / (name + ".bak")
                 if dest.exists():
@@ -97,7 +105,7 @@ def main():
 
     print(f"Готово: {len(ids)} эмбеддингов, {len(rows)} треков в манифесте -> {out_dir}")
     missing = len(rows) - len(ids)
-    if missing:
+    if missing and not args.lite:
         print(f"[info] {missing} треков без эмбеддинга (ещё не обработаны или упали с ошибкой)")
 
 

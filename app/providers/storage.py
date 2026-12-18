@@ -583,6 +583,14 @@ class P2PStorageProvider(TrackStorageProvider):
 
     async def read_cover(self, track_id: int | str):
         if isinstance(track_id, str):
+            record = self._net_record(track_id) or {}
+            if record.get("cover"):
+                try:
+                    art = await self._sync.covers.get(record["cover"], self._sync.other_peers(track_id))
+                    if art:
+                        return art
+                except (RuntimeError, OSError, ValueError):
+                    pass
             return await self._remote_cover(track_id)
         return await self._local.read_cover(track_id)
 

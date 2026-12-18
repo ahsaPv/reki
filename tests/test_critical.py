@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import numpy as np
+from importlib.util import find_spec
 import merge
 import scan_library
 from app.library_index import fingerprints
@@ -37,7 +37,28 @@ class CriticalTests(unittest.TestCase):
             subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "web"],
                            env=env, check=True, timeout=30)
 
+    def test_lite_catalog(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            with wave.open(str(root / "test.wav"), "wb") as w:
+                w.setparams((1, 2, 8000, 0, "NONE", ""))
+                w.writeframes(bytes(800))
+            manifest = str(root / "manifest.csv")
+            with patch.object(sys, "argv", ["scan", "--root", d, "--out", manifest]):
+                scan_library.main()
+            with patch.dict(sys.modules, {"numpy": None}), patch.object(
+                    sys, "argv", ["merge", "--manifest", manifest, "--lite", "--out-dir", d]):
+                merge.main()
+            conn = sqlite3.connect(root / "tracks.db")
+            try:
+                self.assertEqual(conn.execute("SELECT id, has_embedding FROM tracks").fetchall(), [(0, 0)])
+            finally:
+                conn.close()
+            self.assertFalse((root / "embeddings.npy").exists())
+
+    @unittest.skipUnless(find_spec("numpy"), "ML only")
     def test_rescan_merge_and_rejection(self):
+        import numpy as np
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             manifest = root / "manifest.csv"

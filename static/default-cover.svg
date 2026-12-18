@@ -1,5 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <rect width="256" height="256" fill="#18181c"/>
-  <rect x="32" y="32" width="192" height="192" rx="20" fill="none" stroke="#1db954" stroke-width="2" opacity="0.9"/>
-  <path d="M128 56v104.4c-5.3-3.2-11.6-5.4-18.4-5.4-16.4 0-29.6 12.9-29.6 29.2s13.2 29.2 29.6 29.2 29.6-12.9 29.6-29.2V85.8h38.4V56H128z" fill="#1db954" opacity="0.95"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="sleeve" x2=".8" y2="1">
+      <stop stop-color="#f8c46a"/><stop offset="1" stop-color="#b5433e"/>
+    </linearGradient>
+    <linearGradient id="vinyl" x2=".9" y2="1">
+      <stop stop-color="#151419"/><stop offset=".45" stop-color="#37343c"/><stop offset=".6" stop-color="#131317"/><stop offset="1" stop-color="#27252c"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" fill="url(#sleeve)"/>
+  <g transform="translate(128 128)">
+    <circle r="106" fill="url(#vinyl)"/>
+    <g fill="none" stroke="#fff" opacity=".12">
+      <circle r="98"/><circle r="94"/><circle r="82"/><circle r="79"/><circle r="68"/><circle r="62"/><circle r="51"/>
+    </g>
+    <circle r="37" fill="#ffcf63"/><circle r="7" fill="#1b191e"/>
+  </g>
 </svg>

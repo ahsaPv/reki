@@ -11,6 +11,7 @@ from pathlib import Path
 import libtorrent as lt
 
 from app.p2p.torrent_client import TorrentClient
+from app.p2p.ports import automatic_port
 
 
 async def extension(reader, number):
@@ -40,7 +41,7 @@ class NativePunchTests(unittest.IsolatedAsyncioTestCase):
     def node(self):
         client = TorrentClient(outgoing_interface="127.0.0.1")
         client._session = lt.session(dict(
-            listen_interfaces="127.0.0.1:0", enable_upnp=False, enable_natpmp=False,
+            listen_interfaces=f"127.0.0.1:{automatic_port('127.0.0.1')}", enable_upnp=False, enable_natpmp=False,
             enable_dht=False, enable_lsd=False, enable_outgoing_utp=True,
             enable_incoming_utp=True, allow_multiple_connections_per_ip=True,
             close_redundant_connections=False, upload_rate_limit=256000))
@@ -72,6 +73,27 @@ class NativePunchTests(unittest.IsolatedAsyncioTestCase):
         for reader, target in [(r1, b), (r2, a)]:
             data = await asyncio.wait_for(extension(reader, 77), 4)
             self.assertEqual(data[:8], b"\x01" + target)
+
+    async def test_seed_loss_mid_download(self):
+        # Isolate scheduling from discovery. Both local peers are submitted
+        # once, before the failure. Reki must not have to redial either one.
+        original = os.urandom(4 * 1024 * 1024)
+        self.file.write_bytes(original)
+        seeds = [self.node(), self.node()]
+        player = self.node()
+        for node in seeds:
+            ih = node.seed(str(self.file))
+            node._handles[ih].set_upload_limit(512 * 1024)
+        path = await player.download(
+            ih, str(self.root / "download"), timeout=12, record=seeds[0].hashes_for(ih),
+            peers=[("127.0.0.1", node.session_port()) for node in seeds])
+        self.assertFalse(player.is_complete(ih))
+        active = max(seeds, key=lambda node: node._handles[ih].status().total_payload_upload)
+        self.assertGreater(active._handles[ih].status().total_payload_upload, 0)
+        active.stop()
+        self.assertTrue(await player.wait_for_range(ih, len(original) - 65536, None, timeout=12))
+        self.assertTrue(await player.wait_for_range(ih, 0, None, timeout=15))
+        self.assertEqual(path.read_bytes(), original)
 
     async def test_connect_transfers_without_forwarding(self):
         seed, player = self.node(), self.node()

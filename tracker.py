@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections import Counter
 import ipaddress
 import time
+from app.cover_id import valid_cover
 from threading import RLock
 from functools import wraps
 import re
@@ -84,6 +85,7 @@ def _normalize_record(rec: dict[str, Any]) -> dict[str, Any] | None:
         return None
     return {
         "infohash": infohash,
+        "cover": valid_cover(rec.get("cover")),
         "v1": str(rec.get("v1") or ""),
         "v2": str(rec.get("v2") or ""),
         "artist": str(rec.get("artist") or ""),

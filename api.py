@@ -12,7 +12,6 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 from fastapi import FastAPI, Depends, HTTPException, Query, Body, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -408,8 +407,11 @@ def recommend(track_id: str = Query(...), n: int = Query(default=15)):
     track_id = web_id(track_id)
     if isinstance(track_id, str):
         return []
+    if not settings.ids_path.is_file() or not settings.embeddings_path.is_file():
+        return []
     n = max(1, min(n, 50))
     try:
+        import numpy as np
         ids = np.load(settings.ids_path)
         embeddings = np.load(settings.embeddings_path)
         with connect_db() as conn:
@@ -455,6 +457,8 @@ def recommend(track_id: str = Query(...), n: int = Query(default=15)):
         if out:
             return out
         raise ValueError("no recommendations found")
+    except ImportError:
+        return []
     except Exception:
         # Fallback: deterministic-ish stable random seed from query can not produce NaN values.
         with connect_db() as conn:

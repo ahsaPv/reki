@@ -1,0 +1,7 @@
+mutagen
+fastapi
+uvicorn[standard]
+websockets>=13
+python-multipart
+libtorrent>=2.0
+Pillow>=10

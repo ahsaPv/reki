@@ -47,7 +47,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                     async with connect(url.replace("http:", "ws:") + "/relay/source"):
                         self.fail("unauthenticated relay access")
                 self.assertEqual(denied.exception.response.status_code, 403)
-                self.assertFalse(any("join/" in r.path for r in tracker.app.routes))
+                self.assertFalse(any("join/" in r.path for r in tracker.relay_router.routes))
                 with self.assertRaises(InvalidStatus):
                     async with connect(url.replace("http:", "ws:") + "/relay/join/" + "a"*48,
                                        additional_headers={"Authorization": "Bearer " + os.environ["REKI_RELAY_KEY"]}):

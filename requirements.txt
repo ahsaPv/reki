@@ -1,10 +1,6 @@
-torch                          # ставь с сайта pytorch.org версию под свою CUDA (Windows и Linux — один и тот же пакет)
-laion-clap                     # модель CLAP, PyTorch, кроссплатформенно
-mutagen                       # чтение тегов/длительности из аудиофайлов
+-r requirements-lite.txt
+torch
+laion-clap
+librosa
 numpy
-scikit-learn                  # NearestNeighbors для поиска соседей
-fastapi
-uvicorn[standard]
-websockets>=13
-python-multipart
-libtorrent                   # P2P-режим (торрент-раздача и скачивание треков)
+scikit-learn
