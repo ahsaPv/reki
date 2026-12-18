@@ -37,7 +37,7 @@ import libtorrent as lt
 
 from .timing import TimingProbe
 from .ports import automatic_port
-from .dht import ROUTERS, RoutingCache
+from .dht import ROUTERS, RoutingCache, Bootstrap, DHT_PACKET
 
 # Fixed piece size: deterministic torrent creation for identical files.
 PIECE_SIZE = 262144
@@ -60,6 +60,7 @@ class TorrentClient:
         dht_cache: Path | None = None,
     ):
         self.routing = RoutingCache(dht_cache)
+        self.bootstrap = Bootstrap()
         self._dht_retry_at: dict[str, float] = {}
         self._listen_port = int(listen_port)
         self.last_routes = {}
@@ -251,7 +252,14 @@ class TorrentClient:
             probe = self._probe
             session = self._session
             if session is not None:
-                self.routing.maintain(session)
+                self.routing.maintain(session, live4=self.bootstrap.counts[0])
+                try:
+                    for event in alerts:
+                        self.bootstrap.receive(event)
+                    self.bootstrap.advance(session, self.routing.counts, self._probe is not None)
+                except RuntimeError:
+                    if self._pump_stop.is_set():
+                        break
             if probe is not None:
                 for alert in alerts:
                     try:
@@ -276,11 +284,17 @@ class TorrentClient:
         if self.listen_on_uplink and iface:
             listen_ip = iface
         port = self._listen_port or automatic_port(listen_ip)
+        listen = f"{listen_ip or '0.0.0.0'}:{port}"
+        if socket.has_ipv6 and not self.outgoing_interface and not self.bt_tracker:
+            listen += f",[::]:{port}"
         session_settings: dict[str, Any] = {
             # A specific uplink (when detected) keeps the announce endpoint
             # list to one working interface; 0.0.0.0 makes libtorrent
             # announce from every adapter and stall on the dead ones.
-            "listen_interfaces": f"{listen_ip or '0.0.0.0'}:{port}",
+            "listen_interfaces": listen,
+            "alert_mask": (lt.default_settings()["alert_mask"]
+                           | int(lt.alert.category_t.status_notification)
+                           | int(lt.alert.category_t.dht_notification)),
             "enable_dht": True,
             "dht_bootstrap_nodes": ",".join(f"{host}:{number}" for host, number in ROUTERS),
             "enable_lsd": True,
@@ -312,6 +326,10 @@ class TorrentClient:
             self.resolved_listen_interface = listen_ip
         session_settings.update(self._announce_settings())
         self.routing.reset()
+        self.bootstrap = Bootstrap()
+        if "[::]" in listen:
+            self.bootstrap.collecting = True
+            session_settings["alert_mask"] |= DHT_PACKET
         routes = self.routing.load()
         if routes:
             params = lt.read_session_params({b"dht state": routes})
@@ -435,6 +453,7 @@ class TorrentClient:
             return {}
         out: dict[str, Any] = {}
         out["dht_routes4"], out["dht_routes6"] = self.routing.counts
+        out["dht_live4"], out["dht_live6"] = self.bootstrap.counts
         out["dht_retries"] = self.routing.retries
         out["dht_restarts"] = self.routing.restarts
         try:
@@ -499,6 +518,10 @@ class TorrentClient:
             lt.set_piece_hashes(t, parent)
             metainfo = t.generate()
         infohash = str(lt.torrent_info(metainfo).info_hash()).lower()
+        if not self.bt_tracker:
+            nodes = self.bootstrap.closest(infohash)
+            if nodes:
+                metainfo[b"nodes"] = nodes
         return infohash, metainfo
 
     def create_torrent(self, file_path: str) -> str:
@@ -622,7 +645,9 @@ class TorrentClient:
             torrent = handle.torrent_file()
             if torrent is None:
                 return None
-            return b"d4:info" + torrent.info_section() + b"e"
+            nodes = self.bootstrap.closest(infohash) if not self.bt_tracker else []
+            extra = b"5:nodes" + lt.bencode(nodes) if nodes else b""
+            return b"d4:info" + torrent.info_section() + extra + b"e"
         except Exception:
             return None
 

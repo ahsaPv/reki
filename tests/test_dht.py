@@ -6,12 +6,76 @@ from unittest.mock import Mock, patch
 
 import libtorrent as lt
 
-from app.p2p.dht import ROUTERS, RoutingCache, contacts
+from app.p2p.dht import ROUTERS, Bootstrap, RoutingCache, contacts
 from app.p2p.torrent_client import TorrentClient
 from diagnostics.dht_pair import Announcements, metainfo
 
 
 class RoutingTests(unittest.TestCase):
+    def test_mixed_family_state(self):
+        v4 = bytes([1, 1, 1, 1, 26, 225])
+        v6 = bytes.fromhex("260647004700000000000000000011111ae1")
+        self.assertEqual(contacts({b"nodes": [v4, v6], b"nodes6": [v6]}),
+                         {b"nodes": [v4], b"nodes6": [v6]})
+
+    def test_referrals_are_not_peer_addresses(self):
+        bootstrap = Bootstrap()
+        session = Mock()
+        session.get_settings.return_value = {"alert_mask": 1}
+        nodes = b"".join(bytes(20) + bytes([1, 1, 1, i, 26, 225]) for i in range(1, 7))
+        nodes += bytes(20) + bytes([127, 0, 0, 1, 1, 1])
+        bootstrap.external.add("1.1.1.1")
+        bootstrap.learn(nodes)
+        bootstrap.learn(nodes)
+        self.assertEqual(len(bootstrap.pending), 5)
+        bootstrap.next_live = float("inf")
+        bootstrap.advance(session, (0, 2))
+        bootstrap.advance(session, (0, 2))
+        self.assertEqual(session.add_dht_node.call_count, 4)
+        session.connect_peer.assert_not_called()
+
+    def test_require_matching_transaction_and_endpoint(self):
+        bootstrap = Bootstrap()
+        bootstrap.collecting = True
+        class Packet:
+            def __init__(self, marker, body):
+                self.marker = marker
+                self.pkt_buf = lt.bencode(body)
+
+            def __str__(self):
+                return self.marker + " { ... }"
+
+        query = {b"t": b"x", b"y": b"q", b"q": b"find_node"}
+        response = {b"t": b"x", b"y": b"r", b"r": {b"nodes": bytes(20) + bytes([1,1,1,1,26,225])}}
+        with patch("app.p2p.dht.lt.dht_pkt_alert", Packet):
+            bootstrap.receive(Packet("==> [[2001:db8::1]:6881]", query))
+            bootstrap.receive(Packet("<== [[2001:db8::2]:6881]", response))
+            bootstrap.receive(Packet("<== [[2001:db8::1]:6881]", {**response, b"t": b"z"}))
+            self.assertFalse(bootstrap.pending)
+            bootstrap.receive(Packet("<== [[2001:db8::1]:6881]", response))
+            self.assertEqual(list(bootstrap.pending), [("1.1.1.1", 6881)])
+
+    def test_export_closest_live_contacts_preserves_info_section(self):
+        client = TorrentClient()
+        client.bootstrap.external.add("1.1.1.1")
+        nodes = [dict(nid=f"{i:040x}", endpoint=(f"1.1.1.{i}", 6881)) for i in range(1, 13)]
+        client.bootstrap.update_live("id", nodes)
+        self.assertEqual(client.bootstrap.closest("0"*40)[0], [b"1.1.1.2", 6881])
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "sample"
+            path.write_bytes(bytes(1024))
+            ih, meta = client._build_torrent(str(path))
+            self.assertEqual(len(meta[b"nodes"]), 8)
+            self.assertNotIn(b"announce", meta)
+            client._handles[ih] = Mock()
+            client._handles[ih].torrent_file.return_value = lt.torrent_info(meta)
+            saved = lt.bdecode(client.export_metainfo(ih))
+            self.assertEqual(saved, {k: meta[k] for k in (b"nodes", b"info")})
+            received = lt.torrent_info(saved)
+            self.assertEqual(str(received.info_hash()), ih)
+            self.assertEqual(list(received.nodes()), [(host.decode(), port)
+                                                      for host, port in meta[b"nodes"]])
+
     def test_stalled_reads_retry_only_the_requested_torrent(self):
         client = TorrentClient()
         handle = Mock()
@@ -54,6 +118,20 @@ class RoutingTests(unittest.TestCase):
             cache.maintain(session)
             self.assertEqual(session.add_dht_node.call_count, len(ROUTERS))
             session.add_torrent.assert_not_called()
+
+    def test_unconfirmed_ipv4_routes_do_not_stop_bootstrap(self):
+        session = Mock()
+        state = {b"nodes": [bytes(6)] * 8, b"nodes6": [bytes(18)]}
+        cache = RoutingCache(None)
+        with patch("app.p2p.dht.snapshot", return_value=state):
+            cache.next_check = cache.next_retry = 0
+            cache.maintain(session, live4=0)
+            self.assertEqual(cache.retries, 1)
+            cache.next_check = cache.next_retry = 0
+            cache.maintain(session, live4=8)
+            self.assertEqual(cache.retries, 1)
+            self.assertEqual(cache.backoff, 15)
+            session.apply_settings.assert_not_called()
 
     def test_only_empty_dht_is_restarted(self):
         session = Mock()

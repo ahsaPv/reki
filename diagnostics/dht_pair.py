@@ -133,7 +133,7 @@ async def run(root, role, token, bootstrap, cache=None, timeout=180, export=None
                     trace.export(export, (seed, target))
                 routes = snapshot(session)
                 print(round(elapsed), "routes4", len(routes.get(b"nodes", [])),
-                      "routes6", len(routes.get(b"nodes6", [])), "candidates",
+                      "routes6", len(routes.get(b"nodes6", [])), "live4/6", client.bootstrap.counts, "candidates",
                       state.list_peers, "connected", state.num_peers, "bytes", state.total_payload_download,
                       "sent", client._handles[seed].status().total_payload_upload)
                 if contacts and not routes.get(b"nodes") and elapsed >= retry:
