@@ -182,6 +182,21 @@ async def web():
     assert api.userdata.list_playlists("bob") == []
     from app.p2p.runtime import get_runtime
     runtime = get_runtime()
+    from app.p2p.text_search import Search, snapshot
+    from app.providers.catalog import P2PCatalogProvider
+    search_url = "/api/p2p/search"
+    assert (await call(search_url, auth=False))[0] == 401
+    assert (await call(search_url))[1] == {"status": "off"}
+    root, items = snapshot([dict(infohash="a"*40, artist="Тест", title="Ёлочка", album="Demo")])
+    index = Search(None)
+    index.cache.update(items)
+    with patch.object(api.settings, "dht_search", "read"), patch.object(runtime.client, "search", index):
+        api.app.dependency_overrides[api.get_catalog] = lambda: P2PCatalogProvider(store=runtime.sync.store)
+        assert (await call(search_url, {"root": "bad", "q": "тест"}))[0] == 422
+        code, result = await call(search_url, {"root": root.hex(), "q": "ТЕСТ елоч"})
+        assert code == 200 and not result["partial"] and result["tracks"][0]["id"] == "a"*40, result
+        assert runtime.sync.store.get("a"*40)["title"] == "Ёлочка"
+        api.app.dependency_overrides[api.get_catalog] = Catalog
     with patch.object(api.settings, "storage_provider", "p2p"):
         runtime.sync.last_sync = api.time.time()
         record = {"infohash": ih, "title": "Song", "sources": 0, "last_seen": 100}

@@ -236,6 +236,47 @@ def index():
     return FileResponse(STATIC_DIR / "index.html")
 
 
+@app.get("/api/p2p/search")
+async def search_status():
+    if settings.dht_search == "off":
+        return {"status": "off"}
+    from app.p2p.runtime import get_runtime
+    search = get_runtime().client.search
+    return dict(search.state) if search else {"status": "starting"}
+
+
+@app.post("/api/p2p/search")
+async def search_dht(root: str = Body(..., pattern=r"^[a-fA-F0-9]{40}$"),
+                     q: str = Body(..., min_length=3, max_length=128),
+                     catalog=Depends(get_catalog)):
+    if settings.dht_search == "off":
+        raise HTTPException(409, "Поиск DHT выключен")
+    from app.p2p.runtime import get_runtime
+    from app.p2p.text_search import lookup
+    rt = get_runtime()
+    search = rt.client.search
+    if not search:
+        raise HTTPException(503, "DHT запускается")
+    if search.busy.locked():
+        raise HTTPException(429, "Дождитесь окончания предыдущего поиска")
+    async with search.busy:
+        try:
+            hits, partial = await asyncio.wait_for(
+                lookup(bytes.fromhex(root), q, search.get), 30)
+        except ValueError as exc:
+            raise HTTPException(422, "Проверьте индекс и запрос. Нужно слово от трёх символов") from exc
+        except (TimeoutError, RuntimeError) as exc:
+            raise HTTPException(504, "DHT не ответила вовремя. Повторите поиск") from exc
+        remote = [r for r in hits if r["infohash"] not in rt.sync.own_infohashes]
+        await asyncio.to_thread(rt.sync.store.add_search_hits, remote)
+        tracks = []
+        for rec in remote:
+            track = await catalog.get_by_id(rec["infohash"])
+            if track:
+                tracks.append(track_model_to_json(track))
+        return {"tracks": tracks, "partial": partial}
+
+
 @app.get("/tracks")
 async def tracks(
     q: str = Query(default=""),

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from ..config import settings
 from .cache_index import CacheIndex
 from .relay import Relay
@@ -28,7 +30,9 @@ class P2PRuntime:
             timing_probe=self.timing,
             dht_cache=settings.data_dir / "dht.routes",
         )
-        self.client.relay = Relay(self.client, settings.tracker_url)
+        if settings.tracker_url:
+            self.client.relay = Relay(self.client, settings.tracker_url)
+        self.publisher = None
         self.cache = CacheIndex(settings.p2p_cache_dir)
         self.sync = P2PSync(
             client=self.client,
@@ -46,15 +50,29 @@ class P2PRuntime:
             return
         self._started = True
         self.client.start()
+        if settings.dht_search != "off":
+            from .text_search import Search
+            self.client.search = Search(self.client._session, self.client.bootstrap)
+            if settings.dht_search == "read":
+                return
         # Re-seed tracks downloaded in previous runs (best effort).
         for infohash, save_dir, torrent_path in self.cache.for_reseed():
             self.client.seed_downloaded(infohash, str(save_dir), torrent_path)
-        await self.sync.start()
-        self.client.relay.start(self.sync.own_infohashes)
+        records = await self.sync.start()
+        if self.client.relay:
+            self.client.relay.start(self.sync.own_infohashes)
+        if settings.dht_search == "publish":
+            self.publisher = asyncio.create_task(self.client.search.publish(records))
 
     async def stop(self) -> None:
         await self.sync.stop()
-        await self.client.relay.stop()
+        if self.client.relay:
+            await self.client.relay.stop()
+        if self.publisher:
+            self.publisher.cancel()
+            await asyncio.gather(self.publisher, return_exceptions=True)
+            self.publisher = None
+        self.client.search = None
         self.client.stop()
         if self.timing is not None:
             self.timing.close()

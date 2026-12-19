@@ -122,6 +122,13 @@ class Settings:
             _val(ini, "p2p", "bt_tracker", "REKI_P2P_BT_TRACKER")
             or "http://192.168.1.104:6969/announce"
         ).strip()
+        self.dht_search = _val(ini, "p2p", "dht_search", "REKI_DHT_SEARCH").lower() or "off"
+        if self.dht_search not in ("off", "read", "publish"):
+            raise ValueError("dht_search must be off, read or publish")
+        if self.dht_search != "off":
+            if self.storage_provider != "p2p" or self.catalog_provider != "p2p":
+                raise ValueError("DHT search requires storage = p2p and catalog = p2p")
+            self.tracker_url = self.p2p_bt_tracker = ""
         # Torrent listen port (each node on one machine needs its own).
         self.p2p_port: int = int(_num(_val(ini, "p2p", "port", "REKI_P2P_PORT"), 6881, int))
         # Address other nodes should dial to reach this node's torrent port.

@@ -174,6 +174,8 @@
   /* Таблица треков */
   .availability-bar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:0 24px 12px; font-size:13px; color:var(--text-secondary); }
   .availability-bar label {cursor:pointer}
+  #dht-root { flex: 1; min-width: 150px; max-width: 370px; border: 1px solid var(--border); border-radius: 8px; padding: 8px; background: var(--bg-elevated); color: var(--text-primary); }
+  #dht-own { overflow-wrap: anywhere; user-select: all; }
   .availability-bar input {accent-color:var(--accent); vertical-align:middle}
   .source-info {font-size:11px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   .track-row.offline .track-col-info {opacity:.55}
@@ -487,6 +489,11 @@
       </div>
     </div>
 
+    <form class="availability-bar" id="dht-form" hidden>
+      <input id="dht-root" aria-label="Индекс DHT" placeholder="ID чужого индекса DHT" required pattern="[a-fA-F0-9]{40}" maxlength="40">
+      <button class="btn-pill" type="submit">Найти в DHT</button>
+      <span id="dht-status" role="status"></span><code id="dht-own"></code>
+    </form>
     <div class="availability-bar">
       <label><input id="hide-offline" type="checkbox"> Скрывать недоступные</label>
       <span id="hidden-count"></span>
@@ -745,7 +752,7 @@ const sections = {library:"Медиатека", favorites:"Любимые тре
 let listRequest, searchTimeout;
 let favoritesVersion = 0;
 
-function switchView(view, entity = "", query = "", replace = false) {
+function switchView(view, entity = "", query = "", replace = false, dhtRoot = null) {
   clearTimeout(searchTimeout);
   currentView = view;
   currentEntity = entity;
@@ -756,7 +763,7 @@ function switchView(view, entity = "", query = "", replace = false) {
   document.getElementById("hero-title").textContent = entity || (query ? "Результаты поиска" : sections[view]);
   showDetails(false);
   updateUrlState(replace);
-  loadList();
+  loadList(dhtRoot);
 }
 
 function setFavorites(tracks) {
@@ -765,7 +772,8 @@ function setFavorites(tracks) {
   updateLikeButtonsUI();
 }
 
-async function loadList() {
+async function loadList(dhtRoot = null) {
+  const remote = typeof dhtRoot === "string";
   listRequest?.abort();
   listRequest = new AbortController();
   const {signal} = listRequest;
@@ -781,23 +789,39 @@ async function loadList() {
   document.querySelector(".track-table-container").scrollTop = 0;
   document.getElementById("hidden-count").textContent = "";
   listen.disabled = shuffle.disabled = true;
-  subtitle.textContent = "Загрузка…";
+  subtitle.textContent = remote ? "Поиск в DHT…" : "Загрузка…";
   listState.hidden = true;
   try {
-    const response = await fetch(url, {signal});
+    const response = remote ? await fetch("/api/p2p/search", {
+      method: "POST", signal, headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({root: dhtRoot, q: search.value.trim()})
+    }) : await fetch(url, {signal});
+    if (remote && !response.ok) {
+      const {detail} = await response.json();
+      if (signal.aborted) return;
+      subtitle.textContent = "Поиск DHT";
+      listState.hidden = false;
+      listState.textContent = typeof detail === "string" ? detail : "Проверьте ID и запрос";
+      return;
+    }
     if (!response.ok) throw Error(response.status);
-    const tracks = await response.json();
+    const result = await response.json();
+    const tracks = remote ? result.tracks : result;
     if (signal.aborted) return;
     if (!Array.isArray(tracks)) throw Error("Некорректный список");
     if (currentView === "favorites" && version === favoritesVersion) setFavorites(tracks);
     currentTrackList = tracks;
     renderTrackTable(tracks);
+    if (remote && result.partial) {
+      subtitle.textContent = "Неполный ответ DHT";
+      if (!tracks.length) listState.textContent = "Не удалось получить весь индекс. Повторите поиск.";
+    }
   } catch (error) {
     if (signal.aborted) return;
     subtitle.textContent = "Ошибка загрузки";
     listState.hidden = false;
     listState.innerHTML = 'Не удалось загрузить треки<button class="btn-pill">Повторить</button>';
-    listState.querySelector("button").onclick = loadList;
+    listState.querySelector("button").onclick = () => loadList(dhtRoot);
   }
 }
 
@@ -1566,6 +1590,31 @@ audio.onvolumechange = () => {
   const mute = document.getElementById("mute-btn");
   mute.classList.toggle("muted", muted);
   mute.title = muted ? "Включить звук" : "Выключить звук";
+};
+
+const dhtForm = document.getElementById("dht-form");
+const dhtRootInput = document.getElementById("dht-root");
+async function checkDhtSearch() {
+  const response = await fetch("/api/p2p/search");
+  if (!response.ok) return;
+  const state = await response.json();
+  if (state.status === "off") return;
+  dhtForm.hidden = false;
+  const labels = {starting: "Запуск DHT…", publishing: "Публикация индекса",
+    retry: "Ожидание DHT", ready: "Мой индекс", read: "Введите запрос в строку поиска"};
+  document.getElementById("dht-status").textContent = state.error || labels[state.status] +
+    (state.total && !state.root ? " " + state.done + "/" + state.total : "");
+  document.getElementById("dht-own").textContent = state.root || "";
+  if (["publishing", "starting", "retry"].includes(state.status)) {
+    setTimeout(() => checkDhtSearch().catch(() => {}), 10000);
+  }
+}
+checkDhtSearch().catch(() => {});
+dhtForm.onsubmit = event => {
+  event.preventDefault();
+  if (search.value.trim().length < 3) { search.focus(); return; }
+  clearTimeout(searchTimeout);
+  switchView("library", "", search.value, true, dhtRootInput.value);
 };
 
 search.oninput = () => {

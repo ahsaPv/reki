@@ -92,6 +92,7 @@ class TorrentClient:
         self.resolved_listen_interface: str = ""
         # Optional diagnostics sink (see app.p2p.timing); None = disabled.
         self._probe = timing_probe
+        self.search = None
         self._session: lt.session | None = None
         self._handles: dict[str, lt.torrent_handle] = {}
         self.cover_handles = {}
@@ -250,6 +251,10 @@ class TorrentClient:
                     break
                 continue
             probe = self._probe
+            search = self.search
+            if search is not None:
+                for event in alerts:
+                    search.alert(event)
             session = self._session
             if session is not None:
                 self.routing.maintain(session, live4=self.bootstrap.counts[0])
@@ -578,7 +583,7 @@ class TorrentClient:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                ti = lt.torrent_info(str(torrent_path))
+                ti = self._read_metainfo(torrent_path)
         except Exception:
             return None
         infohash = str(ti.info_hash()).lower()
@@ -597,6 +602,15 @@ class TorrentClient:
             return None
         self._handles[infohash] = handle
         return infohash
+
+    def _read_metainfo(self, path):
+        if self.bt_tracker:
+            return lt.torrent_info(str(path))
+        # A previous run in tracker mode may have persisted announce URLs.
+        meta = lt.bdecode(Path(path).read_bytes())
+        meta.pop(b"announce", None)
+        meta.pop(b"announce-list", None)
+        return lt.torrent_info(meta)
 
     def seed_downloaded(
         self, infohash: str, save_path: str, torrent_path: str | None = None
@@ -617,7 +631,7 @@ class TorrentClient:
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    ti = lt.torrent_info(str(torrent_path))
+                    ti = self._read_metainfo(torrent_path)
             except Exception:
                 ti = None
         try:

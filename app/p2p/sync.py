@@ -154,6 +154,16 @@ class NetworkTrackStore:
             self._save()
         return changed
 
+    def add_search_hits(self, records):
+        changed = False
+        for rec in records:
+            norm = _norm_record(rec)
+            if norm and norm["infohash"] not in self._tracks:
+                self._tracks[norm["infohash"]] = norm
+                changed = True
+        if changed:
+            self._save()
+
     def get(self, infohash: str) -> dict | None:
         return self._tracks.get(infohash.lower())
 
@@ -196,7 +206,8 @@ class P2PSync:
             identity.write_text(uuid.uuid4().hex, encoding="ascii")
         self.peer_id = "reki-" + identity.read_text("ascii").strip()
 
-        self.store = NetworkTrackStore(self.data_dir / "p2p_network_tracks.json")
+        name = "p2p_network_tracks.json" if self.tracker_url else "dht_search_hits.json"
+        self.store = NetworkTrackStore(self.data_dir / name)
         self.own_infohashes: set[str] = set()
         # Unix timestamp of the last successful manifest pull (status page).
         self.last_sync: float | None = None
@@ -368,15 +379,18 @@ class P2PSync:
 
     # -- lifecycle --------------------------------------------------------------------
 
-    async def start(self) -> None:
+    async def start(self) -> list[dict]:
         self._stopped = False
         loop = asyncio.get_running_loop()
         # Torrent creation reads/hashes every local file: run in a thread.
-        await loop.run_in_executor(None, self.build_local_manifest)
+        records = await loop.run_in_executor(None, self.build_local_manifest)
+        if not self.tracker_url:
+            return records
         await asyncio.to_thread(self.push_manifest)
         await asyncio.to_thread(self.pull_manifest)
         self._task = asyncio.create_task(self._run_forever())
         self._cover_task = asyncio.create_task(self.covers.publish(self._local_records, self._paths))
+        return records
 
     async def _run_forever(self) -> None:
         while not self._stopped:
