@@ -33,6 +33,7 @@ class P2PRuntime:
         if settings.tracker_url:
             self.client.relay = Relay(self.client, settings.tracker_url)
         self.publisher = None
+        self.discovery_task = None
         self.cache = CacheIndex(settings.p2p_cache_dir)
         self.sync = P2PSync(
             client=self.client,
@@ -52,7 +53,9 @@ class P2PRuntime:
         self.client.start()
         if settings.dht_search != "off":
             from .text_search import Search
-            self.client.search = Search(self.client._session, self.client.bootstrap)
+            search = self.client.search = Search(self.client._session, self.client.bootstrap,
+                                                 settings.data_dir)
+            self.discovery_task = asyncio.create_task(search.discovery.run(search))
             if settings.dht_search == "read":
                 return
         # Re-seed tracks downloaded in previous runs (best effort).
@@ -72,6 +75,10 @@ class P2PRuntime:
             self.publisher.cancel()
             await asyncio.gather(self.publisher, return_exceptions=True)
             self.publisher = None
+        if self.discovery_task:
+            self.discovery_task.cancel()
+            await asyncio.gather(self.discovery_task, return_exceptions=True)
+            self.discovery_task = None
         self.client.search = None
         self.client.stop()
         if self.timing is not None:

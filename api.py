@@ -242,17 +242,16 @@ async def search_status():
         return {"status": "off"}
     from app.p2p.runtime import get_runtime
     search = get_runtime().client.search
-    return dict(search.state) if search else {"status": "starting"}
+    return dict(search.state, libraries=len(search.roots())) if search else {"status": "starting"}
 
 
 @app.post("/api/p2p/search")
-async def search_dht(root: str = Body(..., pattern=r"^[a-fA-F0-9]{40}$"),
+async def search_dht(root: str | None = Body(None, pattern=r"^[a-fA-F0-9]{40}$"),
                      q: str = Body(..., min_length=3, max_length=128),
                      catalog=Depends(get_catalog)):
     if settings.dht_search == "off":
         raise HTTPException(409, "Поиск DHT выключен")
     from app.p2p.runtime import get_runtime
-    from app.p2p.text_search import lookup
     rt = get_runtime()
     search = rt.client.search
     if not search:
@@ -261,8 +260,7 @@ async def search_dht(root: str = Body(..., pattern=r"^[a-fA-F0-9]{40}$"),
         raise HTTPException(429, "Дождитесь окончания предыдущего поиска")
     async with search.busy:
         try:
-            hits, partial = await asyncio.wait_for(
-                lookup(bytes.fromhex(root), q, search.get), 30)
+            hits, partial, searched = await search.find(q, bytes.fromhex(root) if root else None)
         except ValueError as exc:
             raise HTTPException(422, "Проверьте индекс и запрос. Нужно слово от трёх символов") from exc
         except (TimeoutError, RuntimeError) as exc:
@@ -274,7 +272,7 @@ async def search_dht(root: str = Body(..., pattern=r"^[a-fA-F0-9]{40}$"),
             track = await catalog.get_by_id(rec["infohash"])
             if track:
                 tracks.append(track_model_to_json(track))
-        return {"tracks": tracks, "partial": partial}
+        return {"tracks": tracks, "partial": partial, "searched": searched}
 
 
 @app.get("/tracks")
@@ -740,13 +738,13 @@ async def _build_p2p_status() -> dict[str, Any]:
                 "%Y-%m-%dT%H:%M:%S", time.localtime(last_sync)
             )
 
-        local_records = list(getattr(sync, "_local_records", None) or [])
+        local_count = len(sync.own_infohashes)
         store = getattr(sync, "store", None)
         foreign_tracks = len(store) if store is not None else 0
         live_nodes = await asyncio.to_thread(_tracker_live_nodes, settings.tracker_url)
         payload["catalog"] = {
-            "local_tracks": len(local_records),
-            "network_tracks": foreign_tracks + len(local_records),
+            "local_tracks": local_count,
+            "network_tracks": foreign_tracks + local_count,
             "nodes": live_nodes or 1,  # fallback: this node itself
         }
 

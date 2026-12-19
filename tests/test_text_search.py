@@ -1,14 +1,16 @@
 import asyncio
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import libtorrent as lt
 
 from app.config import Settings
 from app.p2p.sync import NetworkTrackStore
+from app.p2p.discovery import Discovery, TTL
 from app.p2p.text_search import Search, lookup, snapshot, target
 from app.p2p.torrent_client import TorrentClient
 
@@ -78,6 +80,40 @@ class TextIndexTests(unittest.IsolatedAsyncioTestCase):
         search._resolve(("get", root.hex()), items[root])
         self.assertEqual(await search.get(root), items[root])
 
+    async def test_auto_search_merges_libraries_without_duplicate_reads(self):
+        search = Search(None, directory=".")
+        pages = {}
+        self.assertEqual(await search.find("лесу"), ([], True, 0))
+        for i in (2, 3):
+            root, items = snapshot([sample(), sample(i)])
+            pages.update(items)
+            search.discovery.observe(b"Reki/1.0 (library=" + root.hex().encode() + b")", time.monotonic())
+        search.cache.update(pages)
+        hits, partial, count = await search.find("лесу")
+        self.assertEqual((len(hits), partial, count), (3, False, 2))
+        bad = b"unrelated data"
+        search.cache[target(bad)] = bad
+        search.discovery.seen[target(bad)] = time.monotonic()
+        hits, partial, count = await search.find("лесу")
+        self.assertEqual((len(hits), partial, count), (3, True, 3))
+
+    def test_expiry_and_own_root(self):
+        d = Discovery(None, ".")
+        agent = b"Reki/1.0 (library=" + b"a"*40 + b")"
+        d.observe(agent, time.monotonic() - TTL - 1)
+        self.assertFalse(d.roots())
+        d.own = bytes.fromhex("a"*40)
+        d.observe(agent, time.monotonic())
+        d.observe(agent + b"bad", time.monotonic())
+        self.assertFalse(d.roots())
+
+    def test_only_public_directory_peers_are_dialed(self):
+        discovery = Discovery(None, ".")
+        discovery.handle = Mock()
+        discovery.peers([("127.0.0.1", 6881), ("192.168.1.1", 6881), ("::1", 6881),
+                         ("8.8.8.8", 80), ("1.1.1.1", 6881), ("1.1.1.1", 6882)])
+        discovery.handle.connect_peer.assert_called_once_with(("1.1.1.1", 6881), lt.peer_info.dht)
+
     async def test_native_bep44_across_isolated_nodes(self):
         # No public bootstrap, no trackers, no discovery outside loopback.
         def node():
@@ -108,7 +144,21 @@ class TextIndexTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(len(items), 1)
             for key, data in items.items():
                 self.assertGreater(await writer.request(key, data), 0)
-            hits, partial = await lookup(root, "артем елоч", reader.get)
+            with tempfile.TemporaryDirectory() as work:
+                writer.discovery = Discovery(writer.session, work, loopback=True)
+                reader.discovery = Discovery(reader.session, work, loopback=True)
+                writer.discovery.tick(None, False)
+                writer.discovery.tick(root, True)
+                await asyncio.sleep(1)
+                reader.discovery.tick(None, True)
+                for _ in range(60):
+                    await asyncio.sleep(.1)
+                    reader.discovery.tick(None, True)
+                    if reader.roots():
+                        break
+                self.assertEqual(reader.roots(), [root])
+                hits, partial, count = await reader.find("артем елоч")
+                self.assertEqual(count, 1)
             self.assertFalse(partial)
             self.assertEqual([h["title"] for h in hits], ["Ёлочка в лесу"])
             with tempfile.TemporaryDirectory() as tmp:

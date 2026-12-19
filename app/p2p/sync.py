@@ -283,7 +283,8 @@ class P2PSync:
                 # One unreadable/broken file must not stop seeding the library.
                 continue
             seed_cache[path] = {"infohash": ih, "mtime": st.st_mtime, "size": st.st_size}
-            self._paths[ih] = path
+            if self.tracker_url:
+                self._paths[ih] = path
             self.own_infohashes.add(ih)
             records.append(
                 {
@@ -299,7 +300,8 @@ class P2PSync:
             )
         if cache_dirty:
             self._save_seed_cache(seed_cache)
-        self._local_records = records
+        if self.tracker_url:
+            self._local_records = records
         return records
 
     # -- tracker communication ------------------------------------------------------

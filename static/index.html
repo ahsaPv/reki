@@ -490,8 +490,9 @@
     </div>
 
     <form class="availability-bar" id="dht-form" hidden>
-      <input id="dht-root" aria-label="Индекс DHT" placeholder="ID чужого индекса DHT" required pattern="[a-fA-F0-9]{40}" maxlength="40">
       <button class="btn-pill" type="submit">Найти в DHT</button>
+      <span id="dht-count" aria-live="polite">Ищем библиотеки…</span>
+      <input id="dht-root" aria-label="ID для поиска в одной библиотеке" placeholder="ID библиотеки (необязательно)" pattern="[a-fA-F0-9]{40}" maxlength="40">
       <span id="dht-status" role="status"></span><code id="dht-own"></code>
     </form>
     <div class="availability-bar">
@@ -794,7 +795,7 @@ async function loadList(dhtRoot = null) {
   try {
     const response = remote ? await fetch("/api/p2p/search", {
       method: "POST", signal, headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({root: dhtRoot, q: search.value.trim()})
+      body: JSON.stringify({root: dhtRoot || undefined, q: search.value.trim()})
     }) : await fetch(url, {signal});
     if (remote && !response.ok) {
       const {detail} = await response.json();
@@ -812,9 +813,12 @@ async function loadList(dhtRoot = null) {
     if (currentView === "favorites" && version === favoritesVersion) setFavorites(tracks);
     currentTrackList = tracks;
     renderTrackTable(tracks);
-    if (remote && result.partial) {
+    if (remote && result.searched === 0) {
+      subtitle.textContent = "Ищем библиотеки в DHT…";
+      listState.textContent = "Пока нет доступных библиотек. Повторите поиск позже или укажите ID.";
+    } else if (remote && result.partial) {
       subtitle.textContent = "Неполный ответ DHT";
-      if (!tracks.length) listState.textContent = "Не удалось получить весь индекс. Повторите поиск.";
+      if (!tracks.length) listState.textContent = "Часть библиотек не ответила или достигнут лимит. Повторите поиск.";
     }
   } catch (error) {
     if (signal.aborted) return;
@@ -1600,16 +1604,19 @@ async function checkDhtSearch() {
   const state = await response.json();
   if (state.status === "off") return;
   dhtForm.hidden = false;
+  document.getElementById("dht-count").textContent = state.libraries ?
+    "Обнаружено библиотек — " + state.libraries : "Ищем библиотеки…";
   const labels = {starting: "Запуск DHT…", publishing: "Публикация индекса",
     retry: "Ожидание DHT", ready: "Мой индекс", read: "Введите запрос в строку поиска"};
   document.getElementById("dht-status").textContent = state.error || labels[state.status] +
     (state.total && !state.root ? " " + state.done + "/" + state.total : "");
   document.getElementById("dht-own").textContent = state.root || "";
-  if (["publishing", "starting", "retry"].includes(state.status)) {
-    setTimeout(() => checkDhtSearch().catch(() => {}), 10000);
-  }
+  setTimeout(pollDhtSearch, 10000);
 }
-checkDhtSearch().catch(() => {});
+function pollDhtSearch() {
+  checkDhtSearch().catch(() => setTimeout(pollDhtSearch, 30000));
+}
+pollDhtSearch();
 dhtForm.onsubmit = event => {
   event.preventDefault();
   if (search.value.trim().length < 3) { search.focus(); return; }

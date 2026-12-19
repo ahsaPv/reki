@@ -192,6 +192,12 @@ async def web():
     index.cache.update(items)
     with patch.object(api.settings, "dht_search", "read"), patch.object(runtime.client, "search", index):
         api.app.dependency_overrides[api.get_catalog] = lambda: P2PCatalogProvider(store=runtime.sync.store)
+        code, result = await call(search_url, {"q": "тест"})
+        assert code == 200 and result["searched"] == 0 and result["partial"]
+        with patch.object(index, "roots", return_value=[root]):
+            assert (await call(search_url))[1]["libraries"] == 1
+            code, result = await call(search_url, {"q": "ТЕСТ елоч"})
+            assert code == 200 and result["searched"] == 1 and result["tracks"][0]["id"] == "a"*40
         assert (await call(search_url, {"root": "bad", "q": "тест"}))[0] == 422
         code, result = await call(search_url, {"root": root.hex(), "q": "ТЕСТ елоч"})
         assert code == 200 and not result["partial"] and result["tracks"][0]["id"] == "a"*40, result

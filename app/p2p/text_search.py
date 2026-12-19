@@ -8,6 +8,8 @@ from collections import OrderedDict
 
 import libtorrent as lt
 
+from .discovery import Discovery, SWARM
+
 log = logging.getLogger(__name__)
 # 4 bytes left for the bencoded byte-string length and colon.
 MAX_ITEM = 996
@@ -154,7 +156,7 @@ async def lookup(root, query, get, limit=150):
 
 class Search:
     """One event loop owns the pending operations, libtorrent alerts arrive on its pump."""
-    def __init__(self, session, bootstrap=None):
+    def __init__(self, session, bootstrap=None, directory=None):
         self.loop = asyncio.get_running_loop()
         self.session = session
         self.bootstrap = bootstrap
@@ -162,10 +164,24 @@ class Search:
         self.cache = OrderedDict()
         self.busy = asyncio.Lock()
         self.state = {"status": "read", "root": None}
+        self.discovery = Discovery(session, directory) if directory is not None else None
+        self.cursor = 0
+
+    def roots(self):
+        return self.discovery.roots() if self.discovery else []
 
     def alert(self, event):
+        if isinstance(event, lt.dht_get_peers_reply_alert):
+            if self.discovery and str(event.info_hash) == SWARM.hex():
+                peers = event.peers
+                endpoints = list(peers() if callable(peers) else peers)[:64]
+                self.loop.call_soon_threadsafe(self.discovery.peers, endpoints)
+            return
         if isinstance(event, lt.dht_immutable_item_alert):
-            value = event.item
+            try:
+                value = event.item
+            except (ValueError, TypeError, RuntimeError):
+                value = None
             # libtorrent represents an uninitialized immutable item as b"".
             op, result = "get", value if isinstance(value, bytes) and value else None
         elif isinstance(event, lt.dht_put_alert):
@@ -208,9 +224,60 @@ class Search:
         except TimeoutError:
             return None
 
+    async def find(self, query, root=None):
+        """One bounded lookup across libraries. An explicit ID is still supported."""
+        if not mask(words(query)):
+            raise ValueError("Query too short")
+        roots = [root] if root else self.roots()
+        if not roots:
+            return [], True, 0
+        start = self.cursor % len(roots)
+        selected = (roots[start:] + roots[:start])[:8]
+        if not root:
+            self.cursor = start + len(selected)
+        reads = {}
+        slots = asyncio.Semaphore(6)
+
+        async def fetch(key):
+            async with slots:
+                return await self.get(key)
+
+        async def shared(key):
+            if key not in reads:
+                if len(reads) >= 96:
+                    return None
+                reads[key] = asyncio.create_task(fetch(key))
+            return await asyncio.shield(reads[key])
+
+        tasks = [asyncio.create_task(lookup(k, query, shared)) for k in selected]
+        partial = len(selected) != len(roots)
+        found = {}
+        try:
+            done, pending = await asyncio.wait(tasks, timeout=29)
+            partial |= bool(pending)
+            for task in tasks:
+                if task in done:
+                    try:
+                        hits, incomplete = task.result()
+                    except (ValueError, RuntimeError):
+                        if root:
+                            raise
+                        partial = True
+                        continue
+                    partial |= incomplete
+                    for hit in hits:
+                        found.setdefault(hit["infohash"], hit)
+            return list(found.values())[:150], partial or len(found) > 150, len(selected)
+        finally:
+            jobs = tasks + list(reads.values())
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
+
     async def publish(self, records):
         try:
             root, items = await asyncio.to_thread(snapshot, records)
+            del records
         except ValueError as exc:
             self.state.update(status="error", error=str(exc))
             return
