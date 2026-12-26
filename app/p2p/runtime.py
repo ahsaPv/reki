@@ -55,7 +55,8 @@ class P2PRuntime:
             from .text_search import Search
             search = self.client.search = Search(self.client._session, self.client.bootstrap,
                                                  settings.data_dir)
-            self.discovery_task = asyncio.create_task(search.discovery.run(search))
+            self.discovery_task = asyncio.create_task(search.discovery.run(
+                search, self.client.resolved_listen_interface))
             if settings.dht_search == "read":
                 return
         # Re-seed tracks downloaded in previous runs (best effort).

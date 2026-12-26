@@ -242,7 +242,10 @@ async def search_status():
         return {"status": "off"}
     from app.p2p.runtime import get_runtime
     search = get_runtime().client.search
-    return dict(search.state, libraries=len(search.roots())) if search else {"status": "starting"}
+    if not search:
+        return {"status": "starting"}
+    return dict(search.state, libraries=len(search.roots()),
+                discovery=dict(search.discovery.stats) if search.discovery else {})
 
 
 @app.post("/api/p2p/search")

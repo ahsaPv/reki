@@ -12,7 +12,7 @@ from app.config import Settings
 from app.p2p.sync import NetworkTrackStore
 from app.p2p.discovery import Discovery, TTL
 from app.p2p.text_search import Search, lookup, snapshot, target
-from app.p2p.torrent_client import TorrentClient
+from app.p2p.torrent_client import ALERT_MASK, TorrentClient
 
 
 def sample(i=1, title="Ёлочка в лесу"):
@@ -112,7 +112,9 @@ class TextIndexTests(unittest.IsolatedAsyncioTestCase):
         discovery.handle = Mock()
         discovery.peers([("127.0.0.1", 6881), ("192.168.1.1", 6881), ("::1", 6881),
                          ("8.8.8.8", 80), ("1.1.1.1", 6881), ("1.1.1.1", 6882)])
-        discovery.handle.connect_peer.assert_called_once_with(("1.1.1.1", 6881), lt.peer_info.dht)
+        # Two listeners behind one NAT may have different ports on the same IP.
+        self.assertEqual([call.args[0] for call in discovery.handle.connect_peer.call_args_list],
+                         [("1.1.1.1", 6881), ("1.1.1.1", 6882)])
 
     async def test_native_bep44_across_isolated_nodes(self):
         # No public bootstrap, no trackers, no discovery outside loopback.
@@ -121,8 +123,7 @@ class TextIndexTests(unittest.IsolatedAsyncioTestCase):
                 enable_lsd=False, enable_upnp=False, enable_natpmp=False,
                 dht_restrict_routing_ips=False, dht_restrict_search_ips=False,
                 dht_enforce_node_id=False, dht_ignore_dark_internet=False,
-                alert_mask=int(lt.alert.category_t.dht_notification) |
-                           int(lt.alert.category_t.dht_operation_notification)))
+                alert_mask=ALERT_MASK))
         middle = node()
         writer, reader = Search(node()), Search(node())
         for client in (writer, reader):

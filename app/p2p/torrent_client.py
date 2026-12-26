@@ -43,6 +43,11 @@ from .dht import ROUTERS, RoutingCache, Bootstrap, DHT_PACKET
 PIECE_SIZE = 262144
 # Fixed creator string so it does not leak into infohash differences.
 CREATOR = "reki"
+# get_peers replies use dht_operation, unlike BEP 44 results and live nodes.
+ALERT_MASK = (lt.default_settings()["alert_mask"]
+              | int(lt.alert.category_t.status_notification)
+              | int(lt.alert.category_t.dht_notification)
+              | int(lt.alert.category_t.dht_operation_notification))
 
 
 class TorrentClient:
@@ -288,18 +293,17 @@ class TorrentClient:
         listen_ip = ""
         if self.listen_on_uplink and iface:
             listen_ip = iface
-        port = self._listen_port or automatic_port(listen_ip)
+        dual_stack = socket.has_ipv6 and not self.outgoing_interface and not self.bt_tracker
+        port = self._listen_port or automatic_port(listen_ip, dual_stack=dual_stack)
         listen = f"{listen_ip or '0.0.0.0'}:{port}"
-        if socket.has_ipv6 and not self.outgoing_interface and not self.bt_tracker:
+        if dual_stack:
             listen += f",[::]:{port}"
         session_settings: dict[str, Any] = {
             # A specific uplink (when detected) keeps the announce endpoint
             # list to one working interface; 0.0.0.0 makes libtorrent
             # announce from every adapter and stall on the dead ones.
             "listen_interfaces": listen,
-            "alert_mask": (lt.default_settings()["alert_mask"]
-                           | int(lt.alert.category_t.status_notification)
-                           | int(lt.alert.category_t.dht_notification)),
+            "alert_mask": ALERT_MASK,
             "enable_dht": True,
             "dht_bootstrap_nodes": ",".join(f"{host}:{number}" for host, number in ROUTERS),
             "enable_lsd": True,
@@ -324,7 +328,7 @@ class TorrentClient:
             "active_limit": 500,
             "connections_limit": 500,
         }
-        if iface:
+        if iface and not dual_stack:
             session_settings["outgoing_interfaces"] = iface
             self.resolved_outgoing_interface = iface
         if listen_ip:

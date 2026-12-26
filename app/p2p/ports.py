@@ -4,9 +4,11 @@ import secrets
 import socket
 
 
-def automatic_port(interface):
-    if os.name != "nt":
+def automatic_port(interface, *, dual_stack=False):
+    if os.name != "nt" and not dual_stack:
         return 0
+    # With ":0" libtorrent allocates different ports for v4 and v6, but
+    # session.dht_announce advertises a single port for both families.
     # Windows can reserve different ranges for UDP and TCP. libtorrent
     # normally picks TCP first and may end up with a failed uTP bind.
     for _ in range(32):

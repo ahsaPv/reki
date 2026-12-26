@@ -7,11 +7,44 @@ from unittest.mock import Mock, patch
 import libtorrent as lt
 
 from app.p2p.dht import ROUTERS, Bootstrap, RoutingCache, contacts
+from app.p2p.local_bootstrap import referrals, sibling_port
 from app.p2p.torrent_client import TorrentClient
 from diagnostics.dht_pair import Announcements, metainfo
 
 
 class RoutingTests(unittest.TestCase):
+    def test_only_local_sibling_can_offer_routes(self):
+        interface = "192.168.10.2"
+        packet = b"BT-SEARCH * HTTP/1.1\r\nPort: 51234\r\n\r\n"
+        self.assertEqual(sibling_port(packet, interface, interface, 6881), 51234)
+        self.assertIsNone(sibling_port(packet, "192.168.10.3", interface, 6881))
+        self.assertIsNone(sibling_port(packet, interface, interface, 51234))
+        self.assertIsNone(sibling_port(packet.replace(b"51234", b"80"), interface, interface, 6881))
+        self.assertIsNone(sibling_port(b"Port: 51234\r\n", interface, interface, 6881))
+
+    def test_local_referrals_are_public_and_match_the_transaction(self):
+        nodes = bytes(20) + bytes([1, 1, 1, 1, 26, 225])
+        nodes += bytes(20) + bytes([192, 168, 1, 2, 26, 225])
+        reply = lt.bencode({b"t": b"test", b"y": b"r", b"r": {b"nodes": nodes}})
+        self.assertEqual(referrals(reply, b"test"), [("1.1.1.1", 6881)])
+        self.assertEqual(referrals(reply, b"fake"), [])
+        self.assertEqual(referrals(b"junk", b"test"), [])
+
+    def test_dual_stack_one_port_and_both_outgoing_families(self):
+        client = TorrentClient(listen_port=0)
+        with patch("app.p2p.torrent_client.socket.has_ipv6", True), \
+                patch.object(client, "_resolve_outgoing_interface", return_value="127.0.0.1"), \
+                patch("app.p2p.torrent_client.lt.session") as session, \
+                patch.object(client, "_pump_alerts"):
+            client.start()
+            settings = session.call_args.args[0]
+            v4, v6 = settings["listen_interfaces"].split(",")
+            self.assertNotEqual(v4.rsplit(":", 1)[1], "0")
+            self.assertEqual(v4.rsplit(":", 1)[1], v6.rsplit(":", 1)[1])
+            self.assertNotIn("outgoing_interfaces", settings)
+            self.assertTrue(settings["alert_mask"] & int(lt.alert.category_t.dht_operation_notification))
+            client.stop()
+
     def test_mixed_family_state(self):
         v4 = bytes([1, 1, 1, 1, 26, 225])
         v6 = bytes.fromhex("260647004700000000000000000011111ae1")

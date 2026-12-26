@@ -9,17 +9,18 @@ from app.p2p.text_search import Search, lookup, snapshot
 from app.p2p.torrent_client import TorrentClient
 
 
-async def run(role, token, timeout, auto=False):
+async def run(role, token, timeout, auto=False, allow_lsd=False):
     with tempfile.TemporaryDirectory() as work:
-        await probe(role, token, timeout, work if auto else None)
+        await probe(role, token, timeout, work if auto else None, allow_lsd)
 
 
-async def probe(role, token, timeout, directory):
+async def probe(role, token, timeout, directory, allow_lsd=False):
     client = TorrentClient(listen_port=0, dht_cache=None)
     client.start()
     client.search = search = Search(client._session, client.bootstrap, directory)
-    discovery = asyncio.create_task(search.discovery.run(search)) if directory else None
-    client._session.apply_settings({"enable_lsd": False})
+    discovery = asyncio.create_task(search.discovery.run(
+        search, client.resolved_listen_interface)) if directory else None
+    client._session.apply_settings({"enable_lsd": allow_lsd})
     start = time.monotonic()
     published = False
     task = None
@@ -37,7 +38,11 @@ async def probe(role, token, timeout, directory):
                 raise ValueError("Expected a BEP 44 root hash")
         while time.monotonic() - start < timeout:
             print(round(time.monotonic() - start), "live", client.bootstrap.counts,
-                  "libraries", len(search.roots()), search.state)
+                  "libraries", len(search.roots()), search.state,
+                  search.discovery.stats if discovery else {})
+            if discovery and discovery.done():
+                discovery.result()
+                raise RuntimeError("Discovery stopped")
             if role == "publish":
                 if search.state["status"] == "ready" and not published:
                     published = True
@@ -83,5 +88,6 @@ if __name__ == "__main__":
     parser.add_argument("token", help="Unique synthetic album on publish, printed root ID on read")
     parser.add_argument("--timeout", type=int, default=420)
     parser.add_argument("--auto", action="store_true", help="Both sides use the same test album title")
+    parser.add_argument("--allow-lsd", action="store_true", help="Allow local peer discovery for LAN tests")
     args = parser.parse_args()
-    asyncio.run(run(args.role, args.token, args.timeout, args.auto))
+    asyncio.run(run(args.role, args.token, args.timeout, args.auto, args.allow_lsd))
