@@ -1,5 +1,5 @@
 .radio-nav { margin: 10px 12px; }
-#radio-panel { position: fixed; inset: 12px 12px calc(var(--player-h) + 12px) auto; margin: 0; width: min(840px, calc(100vw - 24px)); max-width: none; max-height: none; padding: 18px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-surface); color: var(--text-primary); z-index: 70; overflow: auto; box-shadow: 0 12px 60px #0009; user-select: text; }
+#radio-panel { position: fixed; inset: 12px 12px calc(var(--player-h) + 12px) auto; margin: 0; width: min(840px, calc(100vw - 24px)); max-width: none; max-height: calc(100vh - var(--player-h) - 24px); max-height: calc(100dvh - var(--player-h) - 24px); padding: 18px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-surface); color: var(--text-primary); z-index: 70; overflow: auto; box-shadow: 0 12px 60px #0009; user-select: text; }
 #radio-panel h2 { font-size: 19px; } #radio-panel h3 { font-size: 15px; margin: 12px 0; }
 #radio-panel .r-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 9px 0; }
 #radio-panel .r-between { justify-content: space-between; }

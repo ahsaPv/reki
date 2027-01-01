@@ -160,9 +160,15 @@ const Radio = (() => {
     if(fixedA)setStatus("ab-status","Настройки изменились. Сравните с A заново; при смене источников зафиксируйте A снова.");
     comparison=null;$("ab").replaceChildren();
   }
-  function schedule(){if(!$("close"))return;clearTimeout(previewTimer);invalidate();previewTimer=setTimeout(preview,300);}
+  function schedule(){
+    if(!$("close"))return;
+    clearTimeout(previewTimer);
+    invalidate();
+    setStatus("preview-status","Рассчитываем…");
+    previewTimer=setTimeout(preview,300);
+  }
   async function preview(){
-    clearTimeout(previewTimer);invalidate();const token=seq;const ctrl=previewAbort=new AbortController();
+    clearTimeout(previewTimer);previewTimer=null;invalidate();const token=seq;const ctrl=previewAbort=new AbortController();
     try{const request={...settings(),limit:20};setStatus("preview-status","Рассчитываем…");
       const data=await api("/preview",request,ctrl.signal);if(token!==seq)return;
       latest={request,data};$("fix").disabled=false;
@@ -193,6 +199,8 @@ const Radio = (() => {
   function rankConfig(r){const {track_ids,combination,explain,limit,...config}=r;return config;}
   const revisionEqual=(a,b)=>a.index_revision===b.index_revision&&a.profile_id===b.profile_id&&a.snapshot_id===b.snapshot_id;
   async function compare(){
+    // Flush a pending preview before it can cancel the new A/B request.
+    if(previewTimer)preview();
     if(!fixedA){setStatus("ab-status","Сначала зафиксируйте A");return;}
     const token=++compareSeq, a=fixedA;compareAbort?.abort();const ctrl=compareAbort=new AbortController();try{
       const b={...settings(),limit:10};if(JSON.stringify(a.request.track_ids)!==JSON.stringify(b.track_ids))throw Error("A устарел: изменились источники. Зафиксируйте A повторно.");

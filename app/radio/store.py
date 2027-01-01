@@ -185,7 +185,9 @@ def save(db, tid, group, version, fp, metadata, arrays):
                (*key, json.dumps(metadata, allow_nan=False), time.time()))
     db.execute("DELETE FROM arrays WHERE track_id=? AND group_name=? AND version=? AND fingerprint=?", key)
     db.executemany("INSERT INTO arrays VALUES (?,?,?,?,?,?,?,?)", encoded)
-    db.execute("DELETE FROM failures WHERE track_id=? AND group_name=? AND version=? AND fingerprint=?", key)
+    # A failed stat has no fingerprint. Clear it once this group has been saved.
+    db.execute("DELETE FROM failures WHERE track_id=? AND group_name=? AND version=? "
+               "AND fingerprint IN (?, '')", key)
     bump(db)
 
 

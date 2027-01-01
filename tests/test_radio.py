@@ -138,6 +138,29 @@ asyncio.run(test())
 """
         subprocess.run([sys.executable,"-c",code],env=env,check=True,timeout=30)
 
+    @unittest.skipIf(np is None, "Full only")
+    def test_retry_clears_pre_stat_failure(self):
+        from app.radio.worker import execute
+        from app.radio.audio import ReadError
+
+        def unavailable(*args):
+            raise ReadError("offline")
+
+        def run(mode, stat):
+            options = {"ids": [0]} if mode == "sample" else {}
+            spec = JobSpec(groups=["mood"], mode=mode, **options)
+            jid = create_job(spec.checked(), self.cfg.data_dir)
+            execute(jid, self.cfg, stat=stat, decoder=lambda *args: ([], None),
+                    adapters={"mood": lambda *args: ({}, {"mean": [4, 5]})})
+            return status(jid, self.cfg.data_dir)
+
+        self.assertEqual(run("sample", unavailable)["failed"], 1)
+        self.assertEqual(run("retry_failed", lambda *args: (1, 2))["succeeded"], 1)
+        report = coverage(5, self.cfg)["groups"]["mood"]
+        self.assertEqual(report["count"], 1)
+        self.assertIsNone(report["last_error"])
+        self.assertEqual(run("retry_failed", lambda *args: (1, 2))["succeeded"], 0)
+
     @unittest.skipIf(np is None,"Full only")
     def test_smb_errors_stop(self):
         from app.radio.worker import execute
