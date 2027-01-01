@@ -64,7 +64,10 @@ def execute(jid, cfg=settings, adapters=None, decoder=extracts, stat=stat_source
             rows = catalog(cfg)
             p["library_total"] = len(rows)
             if spec["mode"]=="sample":
-                rows = select_sample(rows,spec["count"],spec["seed"],spec.get("ids"))
+                included = set(spec.get("include_ids", []))
+                forced = [r for r in rows if r["id"] in included]
+                rows = forced + select_sample([r for r in rows if r["id"] not in included],
+                                              spec["count"]-len(forced),spec["seed"],spec.get("ids"))
             p["total"] = len(rows)
             versions, models, model_errors = {}, {}, {}
             directory = cfg.data_dir/"radio_models"
@@ -109,6 +112,7 @@ def execute(jid, cfg=settings, adapters=None, decoder=extracts, stat=stat_source
             from .jobs import coverage
             snapshot = coverage(windows,cfg,groups)
             p["remaining_library"] = snapshot["total"]-snapshot["complete_count"]
+            p["warmup_seconds"] = round(time.monotonic()-begin,3)
             p["stage"] = "analysis"
             report()
             if not models:

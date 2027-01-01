@@ -421,6 +421,7 @@
   }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
+<link rel="stylesheet" href="/static/radio.css">
 </head>
 <body>
 
@@ -452,6 +453,7 @@
       </li>
     </ul>
 
+    <button class="btn-pill radio-nav" onclick="Radio.open()">Радио</button>
     <div class="user-profile">
       <div class="avatar" id="avatar-initial">U</div>
       <div class="user-info">
@@ -630,6 +632,7 @@
 </div>
 
 
+<script src="/static/radio.js"></script>
 <script>
 const API = "";
 let currentTrackList = []; // Текущий список треков на экране
@@ -954,6 +957,8 @@ function renderTrackTable(tracks) {
         <button class="icon-btn" data-action="queue-add-btn" title="Добавить в очередь">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         </button>
+        <button class="icon-btn" data-action="radio" title="Радио по треку" aria-label="Радио по треку">◉</button>
+        <button class="icon-btn" data-action="mix" title="Добавить в микс" aria-label="Добавить в микс">⊕</button>
       </td>
     `;
 
@@ -966,6 +971,12 @@ function renderTrackTable(tracks) {
     tr.querySelector('[data-action="like-btn"]').onclick = (e) => { e.stopPropagation(); toggleLike(track.id); };
     tr.querySelector('[data-action="queue-add-btn"]').onclick = (e) => { e.stopPropagation(); addToQueue(track); };
 
+    for (const [action, mix] of [["radio", false], ["mix", true]]) {
+      const button = tr.querySelector('[data-action="'+action+'"]');
+      button.disabled = !Radio.local(track);
+      if (button.disabled) button.title = "Нет локальных признаков";
+      button.onclick = e => { e.stopPropagation(); Radio.open(track, mix); };
+    }
     tbody.appendChild(tr);
   });
   paintSources();
@@ -978,6 +989,7 @@ function renderTrackTable(tracks) {
 function startList(tracks) {
   if (!tracks.length) return;
   if (currentTrack) playbackHistory.push(currentTrack);
+  Radio.stop();
   playbackQueue = tracks.slice(1);
   updateQueueUI();
   playTrack(tracks[0]);
@@ -1028,12 +1040,21 @@ function updateQueueUI() {
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     `;
+    if (track.radioAuto && track.explanation) {
+      const why = document.createElement("button");
+      why.className = "icon-btn";
+      why.title = "Почему этот трек?";
+      why.textContent = "?";
+      why.onclick = () => Radio.showWhy(track);
+      el.insertBefore(why, el.lastElementChild);
+    }
     list.appendChild(el);
   });
 }
 
 function addToQueue(track) {
-  playbackQueue.push(track);
+  playbackQueue = playbackQueue.filter(t => !(t.id === track.id && t.radioAuto));
+  playbackQueue.push({...track, radioAuto: false});
   updateQueueUI();
   
   // Визуальный feedback - моргаем кнопкой очереди
@@ -1053,10 +1074,11 @@ function playFromQueue(index) {
 function removeFromQueue(index) {
   playbackQueue.splice(index, 1);
   updateQueueUI();
+  Radio.refill();
 }
 
 function clearQueue() {
-  radioRequest?.abort();
+  Radio.stop();
   playbackQueue = [];
   updateQueueUI();
 }
@@ -1129,6 +1151,7 @@ async function restoreNowPlaying() {
   }
 }
 
+let recordedTrack = null;
 let retryCount = 0, wantsPlayback = false, prefetched = null, resumePosition = 0;
 let bufferingTimer;
 function watchBuffer() {
@@ -1140,13 +1163,14 @@ function watchBuffer() {
 audio.addEventListener("waiting", watchBuffer);
 audio.addEventListener("pause", () => clearTimeout(bufferingTimer));
 function playTrack(track) {
-  radioRequest?.abort();
   retryCount = 0;
   wantsPlayback = true;
   resumePosition = 0;
   prefetched = null;
   message.textContent = "";
   currentTrack = track;
+  recordedTrack = null;
+  Radio.played(track);
   audio.src = `${API}/stream/${track.id}`;
   watchBuffer();
   audio.play().catch(() => {});
@@ -1156,7 +1180,6 @@ function playTrack(track) {
   updateLikeButtonsUI();
   updatePlayingStateUI();
   loadRecommendations(track.id);
-  recordHistory(track.id);
   loadLyrics(track.id);
   lastPositionSave = Date.now();
   saveNowPlaying(track.id, 0);
@@ -1168,6 +1191,7 @@ function playTrack(track) {
   } else {
     radioBtn.classList.remove("active");
   }
+  Radio.refill();
 }
 
 function playNextInQueue() {
@@ -1179,19 +1203,8 @@ function playNextInQueue() {
     updateQueueUI();
     playTrack(nextTrack);
 
-    // Если радио включено и очередь почти пуста — пополняем её
-    if (radioMode && playbackQueue.length < 5) {
-      fetchRadioRecommendations();
-    }
-  } else if (currentTrack) {
-    // Продолжить радио только если пользователь ещё слушает тот же трек.
-    const seed = currentTrack;
-    const pending = radioMode ? fetchRadioRecommendations() : playRadioMode(true);
-    pending.then(added => {
-      if (added && radioMode && currentTrack === seed && playbackQueue.some(t => !offline(t))) {
-        playNextInQueue();
-      }
-    });
+  } else if (radioMode) {
+    Radio.continuePlayback();
   }
 }
 
@@ -1208,45 +1221,8 @@ function prevTrack() {
   }
 }
 
-let radioRequest;
-async function playRadioMode(autoStart = false) {
-  if (!currentTrack) return false;
-  radioMode = !radioMode;
-  document.getElementById("radio-btn").classList.toggle("active", radioMode);
-  if (!radioMode) {
-    radioRequest?.abort();
-    return false;
-  }
-  const added = await fetchRadioRecommendations(30);
-  if (added && !autoStart && !document.getElementById("queue-popup").classList.contains("show")) {
-    toggleQueuePopup();
-  }
-  return added;
-}
-
-async function fetchRadioRecommendations(count = 15) {
-  if (!currentTrack || !radioMode) return false;
-  radioRequest?.abort();
-  radioRequest = new AbortController();
-  const {signal} = radioRequest;
-  const seed = currentTrack;
-  try {
-    const response = await fetch(`${API}/recommend?track_id=${seed.id}&n=${count}`, {signal});
-    if (!response.ok) throw Error(response.status);
-    const tracks = await response.json();
-    if (signal.aborted || currentTrack !== seed || !radioMode) return false;
-    const available = tracks.filter(t => t.id !== seed.id && !offline(t));
-    if (!available.length) {
-      message.textContent = "Нет доступных рекомендаций";
-      return false;
-    }
-    playbackQueue.push(...available);
-    updateQueueUI();
-    return true;
-  } catch {
-    if (!signal.aborted && currentTrack === seed) message.textContent = "Не удалось загрузить радио";
-    return false;
-  }
+function playRadioMode() {
+  Radio.open(radioMode ? null : currentTrack);
 }
 
 function togglePlayPause() {
@@ -1511,9 +1487,13 @@ function recoverAudio() {
   wantsPlayback = false;
   audio.pause();
   message.textContent = "Трек недоступен. Попробуйте позже.";
-  if (playbackQueue.some(item => !offline(item))) playNextInQueue();
+  if (playbackQueue.some(item => !offline(item)) || radioMode) playNextInQueue();
 }
 audio.addEventListener("playing", () => {
+  if (currentTrack && recordedTrack !== currentTrack) {
+    recordedTrack = currentTrack;
+    recordHistory(currentTrack.id);
+  }
   clearTimeout(bufferingTimer);
   message.textContent = "";
   refreshSources();
@@ -1638,6 +1618,7 @@ window.addEventListener("keydown", (e) => {
     showDetails(false);
     if (document.getElementById("queue-popup").classList.contains("show")) toggleQueuePopup();
   }
+  if (e.target.closest("#radio-panel")) return;
   if (e.altKey || e.ctrlKey || e.metaKey || e.target.tagName === "INPUT") return;
   if (e.key === "/") { e.preventDefault(); search.focus(); search.select(); return; }
   if (e.target.closest("button, [role=button]")) return;
@@ -1687,7 +1668,7 @@ for (let i = 0; i < 38; i++) {
 
 window.addEventListener("popstate", readLocation);
 readLocation();
-loadProfile().catch(console.error);
+loadProfile().then(() => Radio.init()).catch(console.error);
 restoreNowPlaying();
 updateQueueUI();
 if (currentView !== "favorites") {

@@ -294,7 +294,7 @@ def web():
     for i in range(6):
         write(i, [i + 1, 3], [i, 1] if i < 4 else None)
 
-    async def call(route, data, user, status):
+    async def call(route, data, user, status, method="POST"):
         headers = [(b"host", b"test"), (b"content-type", b"application/json"), (b"x-user", b"bob")]
         if user:
             password = "test-owner" if user == "alice" else "test-bob"
@@ -305,7 +305,7 @@ def web():
             "asgi": {"version": "3.0"},
             "path": url,
             "raw_path": url.encode(),
-            "method": "POST",
+            "method": method,
             "query_string": b"",
             "headers": headers,
             "scheme": "http",
@@ -328,6 +328,32 @@ def web():
 
     def post(data, route="preview", user="alice", status=200):
         return asyncio.run(call(route, data, user, status))
+
+    def get(route, user="alice", status=200):
+        return asyncio.run(call(route, {}, user, status, "GET"))
+
+    assert get("capabilities") == {"owner": True, "full": True}
+    assert get("capabilities", "bob") == {"owner": False, "full": True}
+    get("capabilities", None, 401)
+    with patch("app.radio.jobs.spawn") as spawn:
+        spec = {"groups": ["mood"], "count": 3, "include_ids": [0, 1, 999]}
+        post(spec, "jobs", "bob", 403)
+        jid = post(spec, "jobs", status=202)["id"]
+        assert get("jobs/current")["spec"]["include_ids"] == [0, 1]
+        post(spec, "jobs", status=409)
+        post({}, f"jobs/{jid}/cancel", "bob", 403)
+        post({}, f"jobs/{jid}/cancel", status=202)
+        assert get(f"jobs/{jid}")["cancel"]
+        store.update_job(jid, {}, "cancelled")
+        post({}, f"jobs/{jid}/resume", "bob", 403)
+        post({}, f"jobs/{jid}/resume", status=202)
+        assert get("jobs/current")["state"] == "queued"
+        store.update_job(jid, {}, "cancelled")
+        assert spawn.call_count == 2
+    with patch("importlib.util.find_spec", return_value=None):
+        assert not get("capabilities")["full"]
+        post(spec, "jobs", status=422)
+        post({}, f"jobs/{jid}/resume", status=422)
 
     args = {"track_ids": [0], "preset": "mood", "profile_id": info["profile_id"], "explain": True}
     post(args, user=None, status=401)

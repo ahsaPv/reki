@@ -1,8 +1,8 @@
 # Track radio — feature extraction and ranking
 
 This is an opt-in Full extension. See [the phase-two API](RADIO-API.md)
-for ranking and queue examples. There is no player interface, training,
-personal wave or automatic analysis. The library and old CLAP files stay intact.
+for ranking and queue examples. See [the Russian player guide](RADIO-UI.md) for phase three.
+There is no training, personal wave or automatic analysis. The library and old CLAP files stay intact.
 
 ## Setup (Windows PowerShell)
 
@@ -107,6 +107,8 @@ listeners can use the ranking and queue routes in RADIO-API.md.
 | GET | /api/radio/jobs/current | Latest job status, null if none |
 | GET | /api/radio/jobs/{id} | Poll specific job |
 | POST | /api/radio/jobs/{id}/cancel | Cooperative cancel; 202 |
+| POST | /api/radio/jobs/{id}/resume | Resume cancelled/failed/interrupted job; 202 |
+| GET | /api/radio/capabilities | Owner flag and NumPy availability |
 
 ```powershell
 $cred = Get-Credential
@@ -123,7 +125,10 @@ Do not pass music paths, URLs or commands to the API. Numeric IDs only. Status
 contains anonymised errors, per-group progress, cache counts and analysis
 rate excluding fully cached tracks. Sample estimates are approximate and flagged
 unreliable for small/incomplete samples. Remaining estimate uses last observed
-coverage, not a live scan. The default sample selects distinct artists first.
+coverage, not a live scan. The default sample selects distinct artists first. Optional sample-only
+include_ids (up to 200, at most count, not combined with ids) forces present
+catalogue IDs into the sample, then fills the remainder reproducibly. Unknown
+include_ids are ignored; ids remains a strict subset.
 
 ## Storage and algorithms
 

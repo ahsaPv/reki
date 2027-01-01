@@ -53,6 +53,8 @@ def catalog(cfg=settings):
 
 
 def select_sample(rows, count, seed, ids=None):
+    if count <= 0:
+        return []
     if ids is not None:
         selected = set(ids)
         rows = [r for r in rows if r["id"] in selected]

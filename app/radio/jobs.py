@@ -21,6 +21,7 @@ class JobSpec(BaseModel):
     count: int = Field(default=20, ge=1, le=20000)
     seed: int = 0
     ids: list[StrictInt] | None = None
+    include_ids: list[StrictInt] = Field(default_factory=list, max_length=200)
 
     class Config:
         extra = "forbid"
@@ -31,6 +32,11 @@ class JobSpec(BaseModel):
         if self.ids is not None and (self.mode != "sample" or not self.ids or
                                     any(i<0 or i>=2**63 for i in self.ids) or len(set(self.ids))!=len(self.ids)):
             raise ValueError("ids must be distinct local IDs for sample mode")
+        if self.include_ids and (self.mode != "sample" or self.ids is not None or
+                                 len(self.include_ids) > self.count or
+                                 len(set(self.include_ids)) != len(self.include_ids) or
+                                 any(i < 0 or i >= 2**63 for i in self.include_ids)):
+            raise ValueError("include_ids must be distinct local IDs within sample count")
         return self.model_dump() if hasattr(self,"model_dump") else self.dict()
 
 
@@ -39,8 +45,12 @@ def launch(spec, cfg=settings):
     if importlib.util.find_spec("numpy") is None:
         raise ValueError("Radio analysis needs the optional Full requirements-radio.txt; Lite can report coverage only")
     # Check only catalogue metadata, never audio or a network path from HTTP.
-    if spec["ids"] is not None and not set(spec["ids"]).issubset({r["id"] for r in catalog(cfg)}):
-        raise ValueError("Unknown local track ID")
+    if spec["ids"] or spec["include_ids"]:
+        available = {r["id"] for r in catalog(cfg)}
+        if spec["ids"] and not set(spec["ids"]).issubset(available):
+            raise ValueError("Unknown local track ID")
+        # Browser annotations can outlive a removed catalogue entry.
+        spec["include_ids"] = [tid for tid in spec["include_ids"] if tid in available]
     with process_lock(cfg.data_dir):
         jid = create_job(spec, cfg.data_dir)
     spawn(jid,cfg)
@@ -48,6 +58,8 @@ def launch(spec, cfg=settings):
 
 
 def resume(jid,cfg=settings):
+    if importlib.util.find_spec("numpy") is None:
+        raise ValueError("Radio analysis needs the optional Full requirements-radio.txt; Lite can report coverage only")
     with process_lock(cfg.data_dir):
         requeue(jid,cfg.data_dir)
     spawn(jid,cfg)

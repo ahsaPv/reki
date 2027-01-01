@@ -161,6 +161,7 @@ def build(db, cat, info):
     index = Index(cat.tracks, info)
     index.retry_at = time.monotonic() + 30
     index.fingerprints = {tid: current[tid] for tid in verified}
+    info["snapshot_id"] = store.digest([info["index_revision"], info["profile_id"], sorted(index.fingerprints.items())])
     for group, version in info["versions"].items():
         rows = db.execute(
             "SELECT track_id,fingerprint FROM features WHERE group_name=? AND version=?", (group, version)

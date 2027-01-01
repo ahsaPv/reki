@@ -1,11 +1,12 @@
 """Authenticated radio routes; no imports of worker or ML."""
 import sqlite3
+import importlib.util
 
 from fastapi import APIRouter, HTTPException, Request
 
 from app.config import settings
 
-from .jobs import JobSpec, coverage, launch
+from .jobs import JobSpec, coverage, launch, resume
 from .requests import PRESETS, Next, Preview
 from .store import Conflict, cancel, status
 
@@ -83,3 +84,23 @@ def preview(spec: Preview, request: Request):
 @router.post("/next")
 def next_batch(spec: Next, request: Request):
     return radio_response(request, spec)
+
+
+@router.get("/capabilities")
+def capabilities(request: Request):
+    try:
+        full = importlib.util.find_spec("numpy") is not None
+    except (ImportError, ValueError):
+        full = False
+    return {"owner": request.state.user == settings.default_username, "full": full}
+
+
+@router.post("/jobs/{jid}/resume", status_code=202)
+def resume_job(jid: str, request: Request):
+    owner(request)
+    try:
+        return {"id": resume(jid)}
+    except Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
