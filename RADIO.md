@@ -1,8 +1,8 @@
-# Track radio — phase 1
+# Track radio — feature extraction and ranking
 
-This is an opt-in Full extension. There is no radio ranking, interface, training,
-personal wave or automatic analysis. Existing files in the local library and
-the legacy CLAP index are not modified.
+This is an opt-in Full extension. See [the phase-two API](RADIO-API.md)
+for ranking and queue examples. There is no player interface, training,
+personal wave or automatic analysis. The library and old CLAP files stay intact.
 
 ## Setup (Windows PowerShell)
 
@@ -97,7 +97,8 @@ No analysis is started on server startup.
 All endpoints are protected by existing WebAuth (HTTP Basic, existing origin
 checks). The configured default_username is the owner, because the current
 app_users schema has no administrator role. No changes were made to auth.
-GET endpoints are available to authenticated users; POST is owner-only.
+Only the job management POST routes below require the owner. Authenticated
+listeners can use the ranking and queue routes in RADIO-API.md.
 
 | Method | Path | Purpose |
 | --- | --- | --- |

@@ -68,8 +68,13 @@ def spawn(jid,cfg):
     return jid
 
 
-def coverage(windows=5,cfg=settings,selected=None):
+def profile(windows, cfg):
     groups = {g:describe(g,windows,cfg.data_dir/"radio_models") for g in GROUPS}
+    return digest([windows,{g:i["version"] for g,i in groups.items()}]), groups
+
+
+def coverage(windows=5,cfg=settings,selected=None):
+    profile_id, groups = profile(windows, cfg)
     rows = {r["id"]:r for r in catalog(cfg)}
     with connect(cfg.data_dir) as db:
         source = {r["track_id"]:r for r in db.execute("SELECT * FROM sources")}
@@ -87,7 +92,7 @@ def coverage(windows=5,cfg=settings,selected=None):
         revision = db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]
     complete_count = len(set.intersection(*(available[g] for g in (selected or GROUPS))))
     catalogue_revision = digest([(i,identity(r["path"]),r["manifest"]) for i,r in rows.items()])
-    return {"profile_id":digest([windows,{g:i["version"] for g,i in groups.items()}]),
+    return {"profile_id":profile_id,
             "catalogue_revision":catalogue_revision,"index_revision":digest([revision,catalogue_revision]),
             "windows":windows,"total":len(rows),"groups":groups,"revision":revision,"complete_count":complete_count,
             "freshness":"catalogue manifest and last worker source check; live SMB not checked by HTTP"}

@@ -1,5 +1,6 @@
 mutagen
-fastapi
+fastapi>=0.100
+pydantic>=2,<3
 uvicorn[standard]
 websockets>=13
 python-multipart

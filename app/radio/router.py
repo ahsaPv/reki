@@ -1,9 +1,13 @@
-"""Authenticated radio phase-one routes; no imports of worker or ML."""
+"""Authenticated radio routes; no imports of worker or ML."""
+import sqlite3
+
 from fastapi import APIRouter, HTTPException, Request
-from typing import Literal
+
 from app.config import settings
-from .jobs import JobSpec, launch, coverage
-from .store import status, cancel, Conflict
+
+from .jobs import JobSpec, coverage, launch
+from .requests import PRESETS, Next, Preview
+from .store import Conflict, cancel, status
 
 router = APIRouter(prefix="/api/radio", tags=["radio"])
 
@@ -50,3 +54,32 @@ def stop(jid:str,request:Request):
     if not cancel(jid):
         raise HTTPException(409,"No active job with that ID")
     return {"id":jid,"cancel_requested":True}
+
+
+@router.get("/presets")
+def presets():
+    return PRESETS
+
+
+def radio_response(request, spec):
+    try:
+        from .service import RadioError, recommend
+    except ImportError as exc:
+        raise HTTPException(503, "Для радио требуется NumPy из сборки Full") from exc
+    try:
+        return recommend(spec, request.state.user)
+    except RadioError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except (OSError, sqlite3.Error) as exc:
+        raise HTTPException(503, "Каталог или индекс радио временно недоступен") from exc
+
+
+# Synchronous FastAPI handlers run in the worker pool, off the event loop.
+@router.post("/preview")
+def preview(spec: Preview, request: Request):
+    return radio_response(request, spec)
+
+
+@router.post("/next")
+def next_batch(spec: Next, request: Request):
+    return radio_response(request, spec)
