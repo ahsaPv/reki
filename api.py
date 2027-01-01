@@ -101,6 +101,8 @@ async def _generic_error_handler(request, exc: Exception):
 
 
 app.include_router(subsonic_router)
+from app.radio.router import router as radio_router
+app.include_router(radio_router)
 
 def web_id(value):
     try:

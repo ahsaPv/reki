@@ -1,0 +1,6 @@
+# Optional radio features for Full; install in the Full environment only.
+-r requirements.txt
+librosa==0.10.2.post1
+onnxruntime==1.20.1
+numpy==1.26.4
+laion-clap==1.1.7
